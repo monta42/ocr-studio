@@ -98,6 +98,7 @@ The sidebar's **project switcher** sets the project for every page.
 - **Approval wizard**: step through every waiting change (`a` apply, `d` discard, arrow keys to move).
 - **Verify fixes**: re-reviews the fixed files and sorts results into *resolved*, *still there*, *new* and *still open*.
 - **Export**: Markdown (copy or download), JSON, SARIF, or the fixes as a `.patch`.
+- **Runs from the OCR CLI**: *History → From the OCR CLI* lists every `ocr review` / `ocr scan` you ran yourself (read from `~/.opencodereview/sessions` via `ocr session … --json`), with target, model, files, comments and whether it finished. **Import & open** turns one into a normal review, so its findings can be triaged, asked about, fixed and checked here. Importing again opens the same review. A project page links to its own CLI runs.
 - **Permalinks**: `#/review/<id>/<finding>`.
 
 ## Safe fixing

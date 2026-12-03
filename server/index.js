@@ -29,6 +29,7 @@ import {
   allJobs,
   askFinding,
   checkResolved,
+  importOcrSession,
   clearResolution,
   commitReviewChanges,
   compareReviews,
@@ -39,6 +40,7 @@ import {
   startVerification,
 } from './review.js';
 import { TEMPLATES, listGuards, loadGuard, removeLearned, saveGuard, suggestGuard } from './guard.js';
+import { listOcrSessions } from './ocrsessions.js';
 import { detectTools, installOcr, loadSettings, rememberRepo, saveSettings } from './tools.js';
 import { HOME } from './util.js';
 
@@ -245,6 +247,26 @@ const routes = [
     },
   ],
   ['GET', /^\/api\/reviews$/, async () => ({ reviews: listJobs() })],
+  [
+    'GET',
+    /^\/api\/ocr-sessions$/,
+    async (req, m, url) => {
+      const repo = url.searchParams.get('repo');
+      const sessions = await listOcrSessions(repo ? (await requireRepo(repo)).repo : null);
+      const imported = {};
+      for (const j of listJobs()) if (j.source?.type === 'ocr-session') imported[j.source.sessionId] = j.id;
+      return { sessions, imported };
+    },
+  ],
+  [
+    'POST',
+    /^\/api\/ocr-sessions\/import$/,
+    async (req) => {
+      const { repo, sessionId } = await readBody(req);
+      const info = await requireRepo(repo);
+      return importOcrSession(info.repo, String(sessionId || ''));
+    },
+  ],
   [
     'GET',
     /^\/api\/reviews\/([\w-]+)$/,

@@ -200,7 +200,7 @@ export function engineLabel(e) {
   if (!e) return '';
   if (e.type === 'claude') return `Claude ${e.model || ''}`.trim();
   if (e.type === 'opencode') return `opencode${e.model ? ` ${e.model}` : ''}`;
-  return 'OCR agent';
+  return e.model ? `OCR agent · ${e.model}` : 'OCR agent';
 }
 export const FOCUS_LABELS = {
   bugs: 'Bugs',

@@ -288,3 +288,8 @@ a.history-item { color: var(--text); text-decoration: none !important; }
 .seg button:disabled { opacity: 0.45; cursor: not-allowed; }
 .fixbox.resolution.resolved { border-color: var(--ok, #2e7d32); }
 .fixbox.resolution.still_present { border-color: var(--bad, #c62828); }
+
+/* link-style tabs (History) */
+.tabs a { padding: 9px 14px; color: var(--muted); font-weight: 600; border-bottom: 2px solid transparent; margin-bottom: -1px; text-decoration: none !important; }
+.tabs a.on { color: var(--text); border-bottom-color: var(--accent); }
+.history-item .btn { white-space: nowrap; }

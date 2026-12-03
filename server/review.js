@@ -5,6 +5,7 @@ import path from 'node:path';
 import { annotateDiff, fileContent, fileDiff } from './git.js';
 import { addLearned, learnedBlock, loadGuard, protectedBy } from './guard.js';
 import { AGENT_TYPES, agentFor, agentLabel, requireAgent, runAgent, tryParse } from './agents.js';
+import { readOcrSession } from './ocrsessions.js';
 import { detectTools, loadSettings } from './tools.js';
 import { DATA_DIR, chunk, newId, readJSON, run, writeJSON } from './util.js';
 
@@ -106,6 +107,7 @@ function summarize(job) {
     tokens: (job.stats?.inputTokens || 0) + (job.stats?.outputTokens || 0),
     label: job.label || '',
     verifies: job.verifies || null,
+    source: job.source || null,
     handled: (job.findings || []).filter((f) => f.mark !== 'open').length,
     needsYou: (job.findings || []).filter((f) => ['proposed', 'rejected'].includes(f.fix?.status)).length,
     flagged: (job.findings || []).filter((f) => f.fix?.status === 'applied' && f.fix.audit?.status === 'done' && f.fix.audit.verdict !== 'safe').length,
@@ -209,8 +211,10 @@ export async function resolveRules(repo, paths) {
 
 // ---------------------------------------------------------------- job lifecycle
 
+const shortRef = (r) => (/^[0-9a-f]{40}$/i.test(r || '') ? r.slice(0, 10) : r);
+
 function describeTarget(t) {
-  if (t.kind === 'range') return `${t.from} → ${t.to}`;
+  if (t.kind === 'range') return `${shortRef(t.from)} → ${shortRef(t.to)}`;
   if (t.kind === 'commit') return `commit ${t.commit.slice(0, 10)}`;
   if (t.kind === 'scan') return t.paths?.length ? `scan ${t.paths.join(', ')}` : 'full scan';
   return 'uncommitted changes';
@@ -1506,6 +1510,75 @@ export async function exportReview(jobId, format) {
     return { name: `${job.repoName}-${job.id}.patch`, type: 'text/x-diff', body };
   }
   throw Object.assign(new Error('Unknown export format'), { status: 400 });
+}
+
+// ---------------------------------------------------------------- OCR CLI sessions
+
+// Turns a review run with the `ocr` CLI directly into an OCR Studio review, so
+// its comments can be triaged, asked about, fixed and checked like any other.
+// Importing the same session again opens the existing review; one nobody has
+// touched yet is rebuilt if the session has changed (e.g. it was still running).
+export async function importOcrSession(repo, sessionId) {
+  const existing = listJobs().find((j) => j.source?.type === 'ocr-session' && j.source.sessionId === sessionId);
+  const { session, items, comments } = await readOcrSession(repo, sessionId);
+  if (existing) {
+    const old = getJob(existing.id);
+    const untouched = old && old.findings.every((f) => f.mark === 'open' && !f.fix && !f.thread?.length && !f.resolution);
+    const changed = old?.source?.comments !== session.comments || old?.source?.finished !== session.finished;
+    if (!(untouched && changed)) return { id: existing.id, existing: true };
+  }
+
+  const settings = loadSettings();
+  const target = session.target;
+  const scan = target.kind === 'scan';
+  const files = new Map();
+  const fileEntry = (p, state, reason = '') => ({ path: p, status: scan ? 'scan' : 'modified', insertions: 0, deletions: 0, state, reason, batch: 1 });
+  for (const it of items) {
+    const p = String(it.new_path || it.file_path || '').replace(/^\.\//, '');
+    if (!p || files.has(p)) continue;
+    const state = ['done', 'reused'].includes(it.type) ? 'reviewed' : it.type === 'failed' ? 'failed' : 'skipped';
+    files.set(p, fileEntry(p, state, it.type === 'reused' ? 'Reused from an earlier OCR session' : it.type === 'waived' ? 'Waived by OCR' : String(it.error || it.reason || '')));
+  }
+  for (const c of comments) {
+    const p = String(c.path || '').replace(/^\.\//, '');
+    if (p && !files.has(p)) files.set(p, fileEntry(p, 'reviewed'));
+  }
+  const paths = [...files.keys()];
+  const at = session.startedAt || new Date().toISOString();
+  const job = {
+    id: existing?.id || newId(),
+    title: `OCR CLI · ${describeTarget(target)}`,
+    repo: session.repo,
+    repoName: session.repoName,
+    label: 'OCR CLI',
+    verifies: null,
+    source: { type: 'ocr-session', sessionId, model: session.model, llm: session.llm, comments: session.comments, finished: session.finished, importedAt: new Date().toISOString() },
+    target,
+    engine: { type: 'ocr', model: session.model, effort: '', concurrency: settings.concurrency },
+    focus: [],
+    background: '',
+    exclude: '',
+    status: session.aborted ? 'cancelled' : session.finished ? 'done' : 'interrupted',
+    phase: session.aborted ? 'Cancelled' : session.finished ? 'Finished' : 'Not finished',
+    createdAt: at,
+    finishedAt: session.endedAt,
+    files: [...files.values()],
+    excluded: [],
+    batches: [{ id: 1, files: paths, pattern: 'OCR CLI session', state: 'done', activity: [], costUsd: 0, durationMs: session.durationMs, error: null }],
+    findings: [],
+    timeline: [],
+    stats: { costUsd: 0, inputTokens: 0, outputTokens: 0, durationMs: session.durationMs },
+    error: null,
+    _children: new Set(),
+  };
+  const states = new Map([...files.values()].map((f) => [f.path, { state: f.state, reason: f.reason }]));
+  await acceptFindings(job, job.batches[0], { findings: comments.map((c) => ({ ...c, title: c.title || '' })), files: [] });
+  for (const f of job.files) Object.assign(f, states.get(f.path) || {});
+  activity(job, null, 'step', `Imported OCR CLI session ${sessionId} (${session.model || 'unknown model'}): ${job.findings.length} finding(s) in ${paths.length} file(s)`);
+  if (!session.finished) activity(job, null, 'warn', 'The OCR session had not finished when it was imported; open it again later to pick up the rest.');
+  jobs.set(job.id, job);
+  persist(job);
+  return { id: job.id, existing: false };
 }
 
 // ---------------------------------------------------------------- dashboard

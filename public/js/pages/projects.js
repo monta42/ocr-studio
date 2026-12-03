@@ -71,7 +71,7 @@ export async function pageProject(repo) {
     </div>
 
     <div class="card section">
-      <h2 class="section-title">${icon('history', 16)} Reviews</h2>
+      <h2 class="section-title">${icon('history', 16)} Reviews <span class="grow"></span><a class="btn small ghost" href="#/history/cli/${encodeURIComponent(info.repo)}">Runs from the OCR CLI →</a></h2>
       ${
         reviews.length
           ? reviews
