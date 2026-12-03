@@ -173,6 +173,35 @@ export const MODELS = [
   { id: 'opus', label: 'Opus', note: 'deepest' },
 ];
 export const EFFORTS = ['low', 'medium', 'high'];
+
+// Coding agents that can ask, fix and check findings (and review).
+export const AGENTS = [
+  { id: 'claude', label: 'Claude' },
+  { id: 'opencode', label: 'opencode' },
+];
+export const agentLabel = (type) => (type === 'opencode' ? 'opencode' : 'Claude');
+export function agentReady(type) {
+  const t = S.health?.tools || {};
+  return type === 'opencode' ? !!t.opencode : !!t.claude;
+}
+// The agent follow-up actions use: this browser's pick, else the app default,
+// else whichever agent is installed.
+export function currentAgent() {
+  const want = pref('agent', null) || S.health?.settings?.agent || 'claude';
+  return agentReady(want) ? want : AGENTS.map((a) => a.id).find(agentReady) || want;
+}
+export function agentSwitch() {
+  const cur = currentAgent();
+  return `<div class="seg small" title="Which agent asks, fixes and checks findings">${AGENTS.map(
+    (a) => `<button data-agent-pick="${a.id}" class="${cur === a.id ? 'on' : ''}" ${agentReady(a.id) ? '' : 'disabled title="not installed (see Setup)"'}>${a.label}</button>`
+  ).join('')}</div>`;
+}
+export function engineLabel(e) {
+  if (!e) return '';
+  if (e.type === 'claude') return `Claude ${e.model || ''}`.trim();
+  if (e.type === 'opencode') return `opencode${e.model ? ` ${e.model}` : ''}`;
+  return 'OCR agent';
+}
 export const FOCUS_LABELS = {
   bugs: 'Bugs',
   security: 'Security',
@@ -279,6 +308,7 @@ export function renderSideStatus() {
   const row = (ok, name, detail) => `<div class="row"><i class="dot ${ok ? 'ok' : 'bad'}"></i><span>${name}</span><span title="${esc(detail)}">${esc(detail)}</span></div>`;
   $('#side-status').innerHTML =
     row(!!t.claude, 'Claude Code', t.claude ? t.claude.version.split(' ')[0] : 'not found') +
+    (t.opencode ? row(true, 'opencode', t.opencode.version) : '') +
     row(!!t.ocr, 'OCR CLI', t.ocr ? t.ocr.version.split(' ')[1] : 'not installed') +
     row(!!t.git?.ok, 'Git', t.git ? t.git.version.split(' ')[0] : 'missing');
 }
@@ -423,7 +453,7 @@ export function toolsMissingBanner() {
   const t = S.health?.tools || {};
   const issues = [];
   if (!t.ocr) issues.push('the <b>OCR CLI</b> is not installed');
-  if (!t.claude) issues.push('<b>Claude Code</b> was not found');
+  if (!t.claude && !t.opencode) issues.push('neither <b>Claude Code</b> nor <b>opencode</b> was found');
   if (t.git && !t.git.ok) issues.push(`Git ${esc(t.git.version)} is older than 2.41`);
   if (!issues.length) return '';
   return `<div class="banner warn">⚠️ <div>Before you start: ${issues.join(', ')}. <a href="#/settings">Open Setup →</a></div></div>`;

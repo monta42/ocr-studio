@@ -1,9 +1,9 @@
 // Findings tab: a two-pane triage workbench (or classic cards) with search,
 // status filters, grouping, keyboard navigation and bulk actions.
 
-import { esc, md, icon, SEVS, plural, setPref, openInEditor, copyText, ago } from '../core.js';
+import { esc, md, icon, SEVS, plural, setPref, openInEditor, copyText, ago, agentLabel, currentAgent } from '../core.js';
 import { RV, STATUS_FILTERS, visibleFindings, countBy, pickable, needsYou, flagged, unchecked, inFlight, isFixed, FIX_IN_FLIGHT } from './state.js';
-import { renderSnippet, renderCode, fixBox, threadBox, statusBadge, confBadge } from './render.js';
+import { renderSnippet, renderCode, fixBox, threadBox, statusBadge, confBadge, resolutionBox } from './render.js';
 
 const CATS = ['bug', 'security', 'performance', 'maintainability', 'test', 'style', 'documentation', 'other'];
 
@@ -93,13 +93,16 @@ export function renderDetail(f, { card = false } = {}) {
   const busy = inFlight(f) || needsYou(f);
   const list = visibleFindings();
   const idx = list.findIndex((x) => x.id === f.id);
+  const who = agentLabel(currentAgent());
+  const checking = ['queued', 'running'].includes(f.resolution?.status);
   const actions = [];
   if (f.mark === 'open' && !busy && f.fix?.status !== 'applied') {
-    actions.push(`<div class="split"><button class="btn small primary" data-act="fix">${icon('wand', 13)} Fix with Claude</button><button class="btn small primary" data-act="fix-instr" title="Fix with instructions">…</button></div>`);
+    actions.push(`<div class="split"><button class="btn small primary" data-act="fix">${icon('wand', 13)} Fix with ${who}</button><button class="btn small primary" data-act="fix-instr" title="Fix with instructions">…</button></div>`);
     actions.push(`<button class="btn small" data-act="done">${icon('check', 13)} Mark done</button>`);
     actions.push(`<button class="btn small" data-act="ignore">Ignore…</button>`);
   } else if (f.mark !== 'open') actions.push(`<button class="btn small" data-act="reopen">Reopen</button>`);
   if (needsYou(f)) actions.push(`<button class="btn small primary" data-act="wizard">Review change</button>`);
+  if (!inFlight(f) && !checking && f.mark !== 'ignored') actions.push(`<button class="btn small" data-act="check" title="Ask ${who} whether the problem is still in the current code (read-only, r)">${icon('verify', 13)} Check if resolved</button>`);
   return `<div class="detail" data-detail="${f.id}">
     <div class="detail-head">
       ${card && pickable(f) ? `<input type="checkbox" class="pick" data-pick="${f.id}" ${RV.picked.has(f.id) ? 'checked' : ''} />` : ''}
@@ -124,7 +127,8 @@ export function renderDetail(f, { card = false } = {}) {
     ${renderSnippet(f.snippet, f.start_line, f.end_line, f.path)}
     ${f.suggestion_code ? `<div class="code-label">Reviewer's suggested change</div>${renderCode(f.suggestion_code, f.path)}` : ''}
     ${fixBox(f)}
-    ${card ? (f.thread?.length ? threadBox(f, RV.drafts[f.id] || '') : `<button class="btn small ghost" data-act="open-ask">${icon('chat', 13)} Ask Claude about this</button>`) : threadBox(f, RV.drafts[f.id] || '')}
+    ${resolutionBox(f)}
+    ${card ? (f.thread?.length ? threadBox(f, RV.drafts[f.id] || '') : `<button class="btn small ghost" data-act="open-ask">${icon('chat', 13)} Ask ${who} about this</button>`) : threadBox(f, RV.drafts[f.id] || '')}
   </div>`;
 }
 
@@ -217,6 +221,7 @@ export function renderSelectionBar() {
   return `<div class="startbar selbar">
     <div class="summary"><b>${n} selected</b> <a href="javascript:void 0" data-act-global="pick-clear">clear</a></div>
     <button class="btn" data-act-global="bulk-copy" title="Copy one prompt for all selected findings">${icon('copy', 14)} Copy for Claude Code</button>
+    <button class="btn" data-act-global="bulk-check" title="Check whether each selected finding is still in the current code">${icon('verify', 14)} Check if resolved</button>
     <button class="btn" data-act-global="bulk-ignore">Ignore…</button>
     <button class="btn" data-act-global="bulk-done">${icon('check', 14)} Mark done</button>
     <button class="btn primary big" data-act-global="bulk-fix">${icon('wand', 15)} Fix ${n}…</button>
@@ -227,13 +232,14 @@ export const KEY_HELP = [
   ['j / ↓', 'Next finding'],
   ['k / ↑', 'Previous finding'],
   ['x', 'Select for a bulk action'],
-  ['f', 'Fix with Claude'],
+  ['f', 'Fix with the selected agent'],
   ['F', 'Fix with instructions…'],
   ['d', 'Mark done'],
   ['i', 'Ignore with a reason…'],
   ['o', 'Reopen'],
   ['a', 'Review waiting changes'],
-  ['q', 'Ask Claude about it'],
+  ['q', 'Ask the agent about it'],
+  ['r', 'Check if resolved'],
   ['c', 'Show in code'],
   ['e', 'Open in editor'],
   ['/', 'Search'],

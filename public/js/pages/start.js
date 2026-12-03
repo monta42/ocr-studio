@@ -1,6 +1,6 @@
 // Review changes: uncommitted work, a branch comparison, or one commit.
 
-import { $, $$, view, esc, api, toast, I, icon, SEVS, MODELS, EFFORTS, FOCUS_LABELS, S, savePrefs, keepScroll, selectRepo, toolsMissingBanner, plural, kfmt, confirmDialog } from '../core.js';
+import { $, $$, view, esc, api, toast, I, icon, SEVS, MODELS, EFFORTS, FOCUS_LABELS, S, savePrefs, agentReady, keepScroll, selectRepo, toolsMissingBanner, plural, kfmt, confirmDialog } from '../core.js';
 import { openRepoPicker } from '../repo-picker.js';
 import { openGuardrails } from '../guardrails.js';
 import { loadScanFiles, renderScan } from './scan.js';
@@ -185,6 +185,11 @@ function renderReviewerSection() {
         <span>Uses your Claude Code login. OCR picks files &amp; rules, Claude reviews with read-only access to your repo.</span>
         <span class="corner pill ${t.claude ? 'ok' : 'bad'}">${t.claude ? 'ready' : 'not found'}</span>
       </button>
+      <button class="choice ${e.type === 'opencode' ? 'selected' : ''} ${t.opencode ? '' : 'disabled'}" data-engine="opencode">
+        <div class="ico">${I.wand}</div><b>opencode</b>
+        <span>${t.opencode ? `Uses your opencode providers (${esc(S.health.settings.opencodeModel || 'its default model')}). Same batches and rules, read-only access to your repo.` : 'Install opencode or set its path in Setup.'}</span>
+        <span class="corner pill ${t.opencode ? 'ok' : ''}">${t.opencode ? 'ready' : 'not found'}</span>
+      </button>
       <button class="choice ${e.type === 'ocr' ? 'selected' : ''} ${native ? '' : 'disabled'}" data-engine="ocr">
         <div class="ico">${I.cpu}</div><b>OCR built-in agent</b>
         <span>${native ? `Runs OCR's own review agent with ${esc(native.provider)} / ${esc(native.model)}.` : 'Needs an API key set up with <code>ocr config provider</code>. See Setup.'}</span>
@@ -197,7 +202,9 @@ function renderReviewerSection() {
             <div class="field"><label>Claude model</label><div class="seg" id="model">${MODELS.map((m) => `<button data-v="${m.id}" class="${e.model === m.id ? 'on' : ''}">${m.label}<small>${m.note}</small></button>`).join('')}</div></div>
             <div class="field"><label>Thinking effort</label><div class="seg" id="effort">${EFFORTS.map((x) => `<button data-v="${x}" class="${e.effort === x ? 'on' : ''}">${x[0].toUpperCase() + x.slice(1)}</button>`).join('')}</div></div>
           </div>`
-        : ''
+        : e.type === 'opencode'
+          ? `<div class="muted" style="margin-top:12px">Model <b>${esc(S.health.settings.opencodeModel || 'opencode default')}</b>${S.health.settings.opencodeVariant ? ` · variant ${esc(S.health.settings.opencodeVariant)}` : ''} · <a href="#/settings">change in Setup</a></div>`
+          : ''
     }
     <div class="field" style="margin-top:16px">
       <label>Look for</label>
@@ -214,10 +221,12 @@ function renderStartBar() {
   const n = S.preview ? S.preview.reviewable.filter((f) => S.selected.has(f.path)).length : 0;
   const per = S.health?.settings?.filesPerBatch || 4;
   const batches = (S.preview?.groups || []).reduce((a, g) => a + Math.ceil(g.files.filter((f) => S.selected.has(f)).length / per), 0) || Math.ceil(n / per);
-  const who = S.engine.type === 'claude' ? `Claude ${MODELS.find((m) => m.id === S.engine.model)?.label || S.engine.model}` : 'OCR agent';
-  const ready = n > 0 && !S.previewLoading && !S.starting && S.health?.tools?.ocr && (S.engine.type === 'claude' ? S.health.tools.claude : S.health.tools.ocrNative);
+  const llm = S.engine.type !== 'ocr';
+  const who =
+    S.engine.type === 'claude' ? `Claude ${MODELS.find((m) => m.id === S.engine.model)?.label || S.engine.model}` : S.engine.type === 'opencode' ? `opencode ${S.health?.settings?.opencodeModel || ''}`.trim() : 'OCR agent';
+  const ready = n > 0 && !S.previewLoading && !S.starting && S.health?.tools?.ocr && (llm ? agentReady(S.engine.type) : S.health.tools.ocrNative);
   return `<div class="startbar">
-    <div class="summary">${n ? `<b>${n} file${n === 1 ? '' : 's'}</b> · ${who}${S.engine.type === 'claude' ? ` · ${batches} batch${batches === 1 ? '' : 'es'}, ${Math.min(batches, S.health?.settings?.concurrency || 3)} at a time` : ''}` : 'Select at least one file to review'}</div>
+    <div class="summary">${n ? `<b>${n} file${n === 1 ? '' : 's'}</b> · ${who}${llm ? ` · ${batches} batch${batches === 1 ? '' : 'es'}, ${Math.min(batches, S.health?.settings?.concurrency || 3)} at a time` : ''}` : 'Select at least one file to review'}</div>
     <button class="btn primary big" id="start" ${ready ? '' : 'disabled'}>${S.starting ? '<span class="spinner"></span> Starting…' : `${I.spark} Start review`}</button>
   </div>`;
 }

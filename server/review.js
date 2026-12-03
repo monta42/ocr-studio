@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { annotateDiff, fileContent, fileDiff } from './git.js';
 import { addLearned, learnedBlock, loadGuard, protectedBy } from './guard.js';
+import { AGENT_TYPES, agentFor, agentLabel, requireAgent, runAgent, tryParse } from './agents.js';
 import { detectTools, loadSettings } from './tools.js';
 import { DATA_DIR, chunk, newId, readJSON, run, writeJSON } from './util.js';
 
@@ -48,6 +49,7 @@ export function getJob(id) {
       else if (f.fix?.status === 'running' || f.fix?.status === 'checking') Object.assign(f.fix, { status: 'failed', error: 'Interrupted: OCR Studio was restarted. If the file was edited, use “Undo whole batch”.' });
     }
     for (const f of job?.findings || []) if (['queued', 'running'].includes(f.fix?.audit?.status)) delete f.fix.audit;
+    for (const f of job?.findings || []) if (['queued', 'running'].includes(f.resolution?.status)) delete f.resolution;
     for (const f of job?.findings || []) for (const t of f.thread || []) if (t.status === 'running') Object.assign(t, { status: 'failed', a: 'Interrupted: OCR Studio was restarted.' });
     for (const r of job?.fixRounds || []) {
       if (r.status === 'running') r.status = 'done';
@@ -218,7 +220,8 @@ export async function startReview(opts) {
   const settings = loadSettings();
   const tools = await detectTools();
   if (!tools.ocr) throw new Error('The ocr CLI is not installed.');
-  if (opts.engine.type === 'claude' && !tools.claude) throw new Error('Claude Code was not found. Set its path in Settings.');
+  if (!['ocr', ...AGENT_TYPES].includes(opts.engine?.type)) throw Object.assign(new Error('Unknown reviewer'), { status: 400 });
+  if (AGENT_TYPES.includes(opts.engine.type)) requireAgent(tools, opts.engine.type);
   if (opts.engine.type === 'ocr' && !tools.ocrNative) throw new Error('The OCR built-in agent has no LLM provider configured.');
 
   const preview = await previewTarget(opts);
@@ -237,12 +240,7 @@ export async function startReview(opts) {
     label: opts.label || '',
     verifies: opts.verifies || null,
     target,
-    engine: {
-      type: opts.engine.type,
-      model: opts.engine.model || settings.model,
-      effort: opts.engine.effort || settings.effort,
-      concurrency: settings.concurrency,
-    },
+    engine: engineFor(opts.engine, settings),
     focus: opts.focus || Object.keys(FOCUS_AREAS).filter((k) => k !== 'style'),
     background: (opts.background || '').slice(0, 8000),
     exclude: opts.exclude || '',
@@ -262,7 +260,7 @@ export async function startReview(opts) {
   jobs.set(job.id, job);
   persist(job);
 
-  const runner = job.engine.type === 'ocr' ? runOcrNative : runClaude;
+  const runner = job.engine.type === 'ocr' ? runOcrNative : runAgentReview;
   runner(job)
     .catch((err) => {
       job.error = String(err.message || err);
@@ -281,6 +279,18 @@ export async function startReview(opts) {
   return publicJob(job);
 }
 
+// opencode names models provider/model and has its own effort "variants", so
+// its model and effort come from the opencode settings unless the request
+// names an opencode model.
+function engineFor(engine, settings) {
+  const concurrency = settings.concurrency;
+  if (engine.type === 'opencode') {
+    const model = /^\w[\w.-]*\/\S+$/.test(engine.model || '') ? engine.model : settings.opencodeModel;
+    return { type: 'opencode', model, effort: settings.opencodeVariant, concurrency };
+  }
+  return { type: engine.type, model: engine.model || settings.model, effort: engine.effort || settings.effort, concurrency };
+}
+
 export function cancelJob(id) {
   const job = jobs.get(id);
   if (!job || job.status !== 'running') return false;
@@ -290,7 +300,7 @@ export function cancelJob(id) {
   return true;
 }
 
-// ---------------------------------------------------------------- Claude Code engine
+// ---------------------------------------------------------------- agent review engine (Claude Code or opencode)
 
 const FINDINGS_SCHEMA = {
   type: 'object',
@@ -412,95 +422,22 @@ function describeToolUse(name, input = {}) {
   }
 }
 
-function spawnClaude(job, args, prompt, onEvent) {
-  return new Promise((resolve) => {
-    const child = spawn(args.bin, args.argv, {
-      cwd: job.repo,
-      env: { ...process.env, CLAUDE_CODE_ENTRYPOINT: 'ocr-studio' },
-      stdio: ['pipe', 'pipe', 'pipe'],
-    });
-    job._children?.add(child);
-    let buf = '';
-    let stderr = '';
-    let result = null;
-    child.stdout.setEncoding('utf8');
-    child.stderr.setEncoding('utf8');
-    child.stdout.on('data', (d) => {
-      buf += d;
-      let i;
-      while ((i = buf.indexOf('\n')) >= 0) {
-        const line = buf.slice(0, i).trim();
-        buf = buf.slice(i + 1);
-        if (!line) continue;
-        let ev;
-        try {
-          ev = JSON.parse(line);
-        } catch {
-          continue;
-        }
-        if (ev.type === 'result') result = ev;
-        onEvent(ev);
-      }
-    });
-    child.stderr.on('data', (d) => (stderr += d));
-    child.on('error', (err) => {
-      job._children?.delete(child);
-      resolve({ result: null, error: String(err.message || err) });
-    });
-    child.on('close', (code) => {
-      job._children?.delete(child);
-      resolve({ result, error: result ? null : (stderr.trim() || `claude exited with code ${code}`).slice(-2000) });
-    });
-    child.stdin.on('error', () => {});
-    child.stdin.end(prompt);
-  });
+// Turns one agent run's tool calls and prose into review activity.
+function batchCallbacks(job, batch) {
+  return {
+    onTool: (name, input) => activity(job, batch, 'tool', describeToolUse(name, input)),
+    onText: (text) => activity(job, batch, 'say', text.split('\n')[0]),
+  };
 }
 
-function claudeArgs(tools, job, { schema, toolList, permissionMode, allowedTools }) {
-  const argv = [
-    '-p',
-    '--output-format', 'stream-json',
-    '--verbose',
-    '--model', job.engine.model,
-    '--tools', toolList,
-    '--permission-mode', permissionMode,
-    '--no-session-persistence',
-    // Isolate runs from the user's personal hooks, MCP servers and skills: they
-    // add latency and can stall a headless run waiting on something interactive.
-    '--strict-mcp-config',
-    '--setting-sources', 'project',
-    '--disable-slash-commands',
-  ];
-  if (job.engine.effort) argv.push('--effort', job.engine.effort);
-  if (schema) argv.push('--json-schema', JSON.stringify(schema));
-  if (allowedTools?.length) argv.push('--allowedTools', ...allowedTools);
-  return { bin: tools.claude.path, argv };
-}
-
-function trackUsage(job, batch, ev) {
-  if (ev.type !== 'result') return;
-  const u = ev.usage || {};
-  const cost = ev.total_cost_usd || 0;
-  job.stats.costUsd += cost;
-  job.stats.inputTokens += (u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0);
-  job.stats.outputTokens += u.output_tokens || 0;
+function trackUsage(job, batch, r) {
+  job.stats.costUsd += r.costUsd || 0;
+  job.stats.inputTokens += r.inputTokens || 0;
+  job.stats.outputTokens += r.outputTokens || 0;
   if (batch) {
-    batch.costUsd = cost;
-    batch.durationMs = ev.duration_ms || 0;
-    batch.turns = ev.num_turns || 0;
-  }
-}
-
-function handleStreamEvent(job, batch, ev) {
-  if (ev.type === 'assistant') {
-    for (const block of ev.message?.content || []) {
-      if (block.type === 'tool_use') activity(job, batch, 'tool', describeToolUse(block.name, block.input));
-      else if (block.type === 'text' && block.text.trim()) activity(job, batch, 'say', block.text.trim().split('\n')[0]);
-    }
-  } else if (ev.type === 'system' && ev.subtype === 'task_summary' && ev.detail) {
-    activity(job, batch, 'note', ev.detail);
-  } else if (ev.type === 'result') {
-    trackUsage(job, batch, ev);
+    batch.costUsd = r.costUsd || 0;
+    batch.durationMs = r.durationMs || 0;
+    batch.turns = r.turns || 0;
   }
 }
 
@@ -558,7 +495,7 @@ async function acceptFindings(job, batch, structured) {
   }
 }
 
-async function runClaude(job) {
+async function runAgentReview(job) {
   const tools = await detectTools();
   const settings = loadSettings();
 
@@ -577,7 +514,7 @@ async function runClaude(job) {
     error: null,
   }));
   for (const b of job.batches) for (const p of b.files) job.files.find((f) => f.path === p).batch = b.id;
-  activity(job, null, 'step', `Split into ${job.batches.length} review batch(es) by rule group; running ${job.engine.concurrency} at a time with Claude ${job.engine.model}`);
+  activity(job, null, 'step', `Split into ${job.batches.length} review batch(es) by rule group; running ${job.engine.concurrency} at a time with ${agentLabel(job.engine.type)}${job.engine.model ? ` ${job.engine.model}` : ''}`);
   job.phase = 'Reviewing';
   touch(job, { save: true });
 
@@ -593,14 +530,14 @@ async function runClaude(job) {
       activity(job, batch, 'step', `Batch ${batch.id}: reviewing ${batch.files.join(', ')}`);
       try {
         const prompt = await buildPrompt(job, { ...batch, files: plan.files, rule: plan.rule });
-        const args = claudeArgs(tools, job, { schema: FINDINGS_SCHEMA, toolList: 'Read,Grep,Glob', permissionMode: 'dontAsk' });
-        const { result, error } = await spawnClaude(job, args, prompt, (ev) => handleStreamEvent(job, batch, ev));
+        const r = await runAgent(job, tools, job.engine, { prompt, mode: 'read', schema: FINDINGS_SCHEMA, ...batchCallbacks(job, batch) });
+        trackUsage(job, batch, r);
         if (job.status !== 'running') {
           batch.state = 'cancelled';
           break;
         }
-        const structured = result?.structured_output || tryParse(result?.result);
-        if (!structured || result?.is_error) throw new Error(error || result?.result || 'Claude did not return a structured result');
+        const structured = r.structured;
+        if (!structured || !r.ok) throw new Error(r.error || r.text || `${agentLabel(job.engine.type)} did not return a structured result`);
         await acceptFindings(job, batch, structured);
         batch.state = 'done';
         const n = job.findings.filter((f) => f.batch === batch.id).length;
@@ -624,21 +561,6 @@ async function runClaude(job) {
     job.error = job.batches[0]?.error || 'All batches failed';
   }
   activity(job, null, 'step', `Review complete: ${job.findings.length} finding(s)`);
-}
-
-function tryParse(text) {
-  if (!text) return null;
-  try {
-    return JSON.parse(text);
-  } catch {
-    const m = String(text).match(/\{[\s\S]*\}/);
-    if (!m) return null;
-    try {
-      return JSON.parse(m[0]);
-    } catch {
-      return null;
-    }
-  }
 }
 
 // ---------------------------------------------------------------- OCR built-in engine
@@ -724,8 +646,9 @@ export function markFinding(jobId, findingId, mark) {
 
 // ---------------------------------------------------------------- safe fixing
 //
-// Every fix goes through: guardrail check → Claude edits → an independent
-// read-only Claude verifies the patch → applied only if judged safe (or the
+// Every fix goes through: guardrail check → the agent (Claude Code or
+// opencode) edits → an independent read-only run of the same agent verifies
+// the patch → applied only if judged safe (or the
 // user approves it). Each request is a "round" whose touched files are backed
 // up first, so a whole round can be rolled back exactly.
 
@@ -743,17 +666,18 @@ const VERDICT_SCHEMA = {
 
 // mode "auto": apply fixes the verifier calls safe, hold risky ones for approval.
 // mode "ask": hold every fix for approval.
-export async function requestFix(jobId, findingIds, mode = 'auto', instructions = '') {
+export async function requestFix(jobId, findingIds, mode = 'auto', instructions = '', agentType = null) {
   const job = getJob(jobId);
   if (!job) throw new Error('Review not found');
   const tools = await detectTools();
-  if (!tools.claude) throw new Error('Claude Code was not found.');
+  const agent = agentFor(job, agentType);
+  requireAgent(tools, agent.type);
   const round = { id: `r${Date.now()}`, at: new Date().toISOString(), mode: mode === 'ask' ? 'ask' : 'auto', backups: {}, check: null, status: 'running' };
   const queued = [];
   for (const id of findingIds) {
     const f = job.findings.find((x) => x.id === id);
     if (!f || IN_FLIGHT.includes(f.fix?.status)) continue;
-    f.fix = { status: 'queued', log: [], diff: '', error: null, round: round.id, mode: round.mode, instructions: String(instructions || '').slice(0, 2000) };
+    f.fix = { status: 'queued', log: [], diff: '', error: null, round: round.id, mode: round.mode, agent: agent.type, instructions: String(instructions || '').slice(0, 2000) };
     queued.push(f);
   }
   if (!queued.length) return [];
@@ -874,7 +798,6 @@ function notesBlock(guard) {
   return guard.notes ? `\n\nProject notes from the developer. These override the finding when they conflict:\n<notes>\n${guard.notes}\n</notes>` : '';
 }
 
-const EDIT_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit']);
 const SNAPSHOT_MAX_FILES = 2000;
 const SNAPSHOT_MAX_BYTES = 2_000_000;
 
@@ -949,40 +872,27 @@ Before editing:
    - fixing it would change connection or session lifecycle, callback or delegate ordering, threading, TLS or certificate handling, authentication, keys or tokens, server addresses, persistence, build or deploy configuration, or a public API, and you can't fully verify the effect from the code
 
 Finish with a one-sentence summary of what you changed.`;
-  // Claude Code itself only allows editing the target file. Permission rules
-  // are glob patterns, so a path with glob characters can't be expressed
-  // literally; those runs fall back to accepting edits and rely on the
-  // stray-edit check below.
-  const literal = !/[*?[\]{}()!\\]/.test(f.path);
-  const args = claudeArgs(tools, job, {
-    schema: null,
-    toolList: 'Read,Edit,Grep,Glob',
-    permissionMode: literal ? 'dontAsk' : 'acceptEdits',
-    allowedTools: literal ? ['Read', 'Grep', 'Glob', `Edit(./${f.path})`] : null,
+  // The agent itself is only allowed to edit the target file (see
+  // agents.js); the stray-edit check below is the backstop.
+  const agent = agentFor(job, f.fix.agent);
+  const who = agentLabel(agent.type);
+  const r = await runAgent(job, tools, agent, {
+    prompt,
+    mode: 'edit',
+    editPath: f.path,
+    onTool: (name, input) => log('tool', name === 'Edit' ? `Editing ${relInRepo(job.repo, input.file_path) || f.path}` : describeToolUse(name, input)),
+    onText: (text) => log('say', text),
   });
-  const edited = new Set();
-  const { result, error } = await spawnClaude(job, args, prompt, (ev) => {
-    if (ev.type === 'assistant') {
-      for (const block of ev.message?.content || []) {
-        if (block.type === 'tool_use') {
-          if (EDIT_TOOLS.has(block.name)) {
-            const rel = relInRepo(job.repo, block.input?.file_path || block.input?.notebook_path);
-            if (rel) edited.add(rel);
-          }
-          log('tool', block.name === 'Edit' ? `Editing ${relInRepo(job.repo, block.input?.file_path) || f.path}` : describeToolUse(block.name, block.input));
-        } else if (block.type === 'text' && block.text.trim()) log('say', block.text.trim());
-      }
-    } else if (ev.type === 'result') {
-      job.stats.costUsd += ev.total_cost_usd || 0;
-    }
-  });
-  f.fix.summary = result?.result || '';
-  await undoStrayEdits(job, f, edited, snapshot, result, log);
+  job.stats.costUsd += r.costUsd;
+  job.stats.inputTokens += r.inputTokens;
+  job.stats.outputTokens += r.outputTokens;
+  f.fix.summary = r.text || '';
+  await undoStrayEdits(job, f, r.edited, snapshot, log, who);
   const after = readOrNull(abs);
-  if (error && !result) {
+  if (r.error && !r.text) {
     if (after !== before && before != null) fs.writeFileSync(abs, before);
     f.fix.status = 'failed';
-    f.fix.error = error;
+    f.fix.error = r.error;
     return;
   }
   if (after === before) {
@@ -994,8 +904,8 @@ Finish with a one-sentence summary of what you changed.`;
   // Independent second opinion on the actual patch, while it is on disk so
   // the checker can read the result in context.
   f.fix.status = 'checking';
-  log('step', 'Double-checking the change with a separate Claude run…');
-  f.fix.verdict = await verifyPatch(job, tools, f, guard, log, false);
+  log('step', `Double-checking the change with a separate ${who} run…`);
+  f.fix.verdict = await verifyPatch(job, tools, agent, f, guard, log, false);
 
   const keep = f.fix.verdict.verdict === 'safe' && f.fix.mode === 'auto';
   if (keep) {
@@ -1020,13 +930,12 @@ Finish with a one-sentence summary of what you changed.`;
   f.fix.status = f.fix.verdict.verdict === 'wrong' ? 'rejected' : 'proposed';
 }
 
-// Puts back any file the fixer edited other than its target. Edits Claude
-// Code denied never reached the disk and need nothing.
-async function undoStrayEdits(job, f, edited, snapshot, result, log) {
-  const denied = new Set((result?.permission_denials || []).map((d) => relInRepo(job.repo, d.tool_input?.file_path || d.tool_input?.notebook_path)).filter(Boolean));
+// Puts back any file the fixer edited other than its target. Edits the agent
+// was denied never reached the disk and are not in `edited`.
+async function undoStrayEdits(job, f, edited, snapshot, log, who = 'Claude') {
   const strays = [];
   for (const rel of edited) {
-    if (rel === f.path || denied.has(rel)) continue;
+    if (rel === f.path) continue;
     const abs = path.join(job.repo, rel);
     // Another fix in this review owns that file right now; reverting would
     // destroy its work, so only report it.
@@ -1048,16 +957,16 @@ async function undoStrayEdits(job, f, edited, snapshot, result, log) {
   f.fix.strays = strays;
   const restored = strays.filter((s) => s.restored).map((s) => s.path);
   const kept = strays.filter((s) => !s.restored).map((s) => s.path);
-  log('step', `Claude also edited ${strays.map((s) => s.path).join(', ')}${restored.length ? `; put back ${restored.join(', ')}` : ''}`);
+  log('step', `${who} also edited ${strays.map((s) => s.path).join(', ')}${restored.length ? `; put back ${restored.join(', ')}` : ''}`);
   f.fix.warning = [
-    restored.length ? `Claude also edited ${restored.join(', ')}. Only ${f.path} may change, so ${restored.length === 1 ? 'that edit was' : 'those edits were'} undone.` : '',
-    kept.length ? `Claude also edited ${kept.join(', ')} and it could not be restored automatically; check ${kept.length === 1 ? 'it' : 'them'} by hand.` : '',
+    restored.length ? `${who} also edited ${restored.join(', ')}. Only ${f.path} may change, so ${restored.length === 1 ? 'that edit was' : 'those edits were'} undone.` : '',
+    kept.length ? `${who} also edited ${kept.join(', ')} and it could not be restored automatically; check ${kept.length === 1 ? 'it' : 'them'} by hand.` : '',
   ]
     .filter(Boolean)
     .join(' ');
 }
 
-async function verifyPatch(job, tools, f, guard, log, alreadyApplied) {
+async function verifyPatch(job, tools, agent, f, guard, log, alreadyApplied) {
   const vPrompt = `You are checking an automatic code change ${alreadyApplied ? 'that was applied earlier without review. The file may have changed since, and later commits may already have corrected it.' : 'before it is kept.'} Be skeptical: a wrong "safe" verdict can break the product, while "risky" only means a person looks at it.
 
 The change was meant to fix this review finding:
@@ -1072,22 +981,27 @@ Read the changed file and use Grep to check callers, delegates and related code.
 - "wrong": the patch doesn't fix the finding, introduces a bug, wouldn't compile, or the finding was a false positive.
 - "risky": the patch could change behavior beyond the finding (for example connection, session or socket lifecycle; callback or delegate ordering; threading; TLS or certificate handling; authentication, tokens or keys; server addresses; persistence; build or deploy settings; a public API), or it goes against a comment in the code, or you can't confirm it is safe.
 - "safe": a local change whose effect you checked, and it only fixes the finding.`;
-  const vArgs = claudeArgs(tools, job, { schema: VERDICT_SCHEMA, toolList: 'Read,Grep,Glob', permissionMode: 'dontAsk' });
-  const v = await spawnClaude(job, vArgs, vPrompt, (ev) => {
-    if (ev.type === 'assistant') for (const b of ev.message?.content || []) if (b.type === 'tool_use') log('tool', `Checker: ${describeToolUse(b.name, b.input)}`);
-    if (ev.type === 'result') job.stats.costUsd += ev.total_cost_usd || 0;
+  const v = await runAgent(job, tools, agent, {
+    prompt: vPrompt,
+    mode: 'read',
+    schema: VERDICT_SCHEMA,
+    onTool: (name, input) => log('tool', `Checker: ${describeToolUse(name, input)}`),
   });
-  const verdict = v.result?.structured_output || tryParse(v.result?.result) || { verdict: 'risky', reason: `The checker didn't answer (${(v.error || 'no result').split('\n')[0]}), so this needs a person to look.` };
+  job.stats.costUsd += v.costUsd;
+  job.stats.inputTokens += v.inputTokens;
+  job.stats.outputTokens += v.outputTokens;
+  const verdict = v.structured || { verdict: 'risky', reason: `The checker didn't answer (${(v.error || 'no result').split('\n')[0]}), so this needs a person to look.` };
   return { verdict: ['safe', 'risky', 'wrong'].includes(verdict.verdict) ? verdict.verdict : 'risky', reason: String(verdict.reason || '') };
 }
 
 // Second-opinion pass over fixes that were applied without one (older
 // reviews). Read-only: it only records a verdict on each fix.
-export async function auditApplied(jobId) {
+export async function auditApplied(jobId, agentType = null) {
   const job = getJob(jobId);
   if (!job) throw new Error('Review not found');
   const tools = await detectTools();
-  if (!tools.claude) throw new Error('Claude Code was not found.');
+  const agent = agentFor(job, agentType);
+  requireAgent(tools, agent.type);
   const todo = job.findings.filter((f) => f.fix?.status === 'applied' && f.fix.diff && !f.fix.verdict && !['queued', 'running'].includes(f.fix.audit?.status));
   for (const f of todo) f.fix.audit = { status: 'queued' };
   touch(job, { save: true });
@@ -1100,8 +1014,8 @@ export async function auditApplied(jobId) {
       f.fix.audit.status = 'running';
       touch(job);
       try {
-        const v = await verifyPatch(job, tools, f, guard, () => {}, true);
-        f.fix.audit = { status: 'done', ...v };
+        const v = await verifyPatch(job, tools, agent, f, guard, () => {}, true);
+        f.fix.audit = { status: 'done', agent: agent.type, ...v };
       } catch (err) {
         f.fix.audit = { status: 'done', verdict: 'risky', reason: `Check failed: ${err.message}` };
       }
@@ -1151,7 +1065,7 @@ export async function applyProposal(jobId, findingId) {
   const round = job.fixRounds?.find((r) => r.id === f.fix.round);
   if (round) backupFile(job, round, f.path);
   const r = await applyPatch(job, f.fix.diff, false);
-  if (r.code !== 0) throw new Error(`The file changed since this fix was proposed, so it no longer applies. Run “Fix with Claude” again. (${r.stderr.trim().split('\n')[0]})`);
+  if (r.code !== 0) throw new Error(`The file changed since this fix was proposed, so it no longer applies. Run the fix again. (${r.stderr.trim().split('\n')[0]})`);
   f.fix.status = 'applied';
   f.fix.approved = true;
   f.mark = 'fixed';
@@ -1215,16 +1129,17 @@ export function undoRound(jobId, roundId) {
 
 // Read-only question about one finding. The answer is stored on the finding so
 // the conversation survives reloads.
-export async function askFinding(jobId, findingId, question) {
+export async function askFinding(jobId, findingId, question, agentType = null) {
   const job = getJob(jobId);
   const f = job?.findings.find((x) => x.id === findingId);
   if (!f) throw Object.assign(new Error('Finding not found'), { status: 404 });
   const q = String(question || '').trim().slice(0, 2000);
   if (!q) throw Object.assign(new Error('Type a question first'), { status: 400 });
   const tools = await detectTools();
-  if (!tools.claude) throw new Error('Claude Code was not found.');
+  const agent = agentFor(job, agentType);
+  requireAgent(tools, agent.type);
   if (!job._children) job._children = new Set();
-  const entry = { id: `q${Date.now()}`, q, a: '', status: 'running', at: new Date().toISOString(), steps: [] };
+  const entry = { id: `q${Date.now()}`, q, a: '', status: 'running', at: new Date().toISOString(), steps: [], agent: agent.type };
   f.thread = [...(f.thread || []), entry];
   touch(job, { save: true });
 
@@ -1239,24 +1154,126 @@ export async function askFinding(jobId, findingId, question) {
 ${findingBrief(f)}${notesBlock(guard)}${earlier ? `\n\nEarlier questions about this finding:\n${earlier}` : ''}
 
 Question: ${q}`;
-  const args = claudeArgs(tools, job, { schema: null, toolList: 'Read,Grep,Glob', permissionMode: 'dontAsk' });
-  spawnClaude(job, args, prompt, (ev) => {
-    if (ev.type === 'assistant') {
-      for (const b of ev.message?.content || []) if (b.type === 'tool_use') entry.steps.push(describeToolUse(b.name, b.input));
+  runAgent(job, tools, agent, {
+    prompt,
+    mode: 'read',
+    onTool: (name, input) => {
+      entry.steps.push(describeToolUse(name, input));
       touch(job);
-    } else if (ev.type === 'result') job.stats.costUsd += ev.total_cost_usd || 0;
-  }).then(({ result, error }) => {
-    entry.a = result?.result || '';
-    entry.status = result && !result.is_error ? 'done' : 'failed';
-    if (entry.status === 'failed') entry.a = entry.a || (error || 'No answer').slice(0, 600);
-    touch(job, { save: true });
-  }).catch((err) => {
-    console.error('askFinding failed:', err);
-    entry.status = 'failed';
-    entry.a = entry.a || String(err?.message || err).slice(0, 600);
-    touch(job);
-  });
+    },
+  })
+    .then((r) => {
+      job.stats.costUsd += r.costUsd;
+      job.stats.inputTokens += r.inputTokens;
+      job.stats.outputTokens += r.outputTokens;
+      entry.a = r.text || '';
+      entry.status = r.ok ? 'done' : 'failed';
+      if (entry.status === 'failed') entry.a = entry.a || (r.error || 'No answer').slice(0, 600);
+      touch(job, { save: true });
+    })
+    .catch((err) => {
+      console.error('askFinding failed:', err);
+      entry.status = 'failed';
+      entry.a = entry.a || String(err?.message || err).slice(0, 600);
+      touch(job, { save: true });
+    });
   return entry;
+}
+
+// ---------------------------------------------------------------- is it resolved?
+//
+// A targeted, read-only look at the code as it is now: is the problem a
+// finding describes still there? Cheaper and more precise than re-reviewing
+// the whole file, and it works for findings fixed by hand or by a later commit.
+
+const RESOLUTION_SCHEMA = {
+  type: 'object',
+  properties: {
+    status: { type: 'string', enum: ['resolved', 'still_present', 'partially', 'unclear'] },
+    reason: { type: 'string', description: 'One to three sentences, citing the current code as path:line.' },
+    location: { type: 'string', description: 'Where the problem is now (path:line), if it is still present.' },
+  },
+  required: ['status', 'reason'],
+};
+const RESOLUTIONS = RESOLUTION_SCHEMA.properties.status.enum;
+
+function resolutionPrompt(job, f, guard) {
+  const snip = f.snippet?.lines?.length
+    ? `\n\nThe code when the finding was reported (lines ${f.snippet.from}-${f.snippet.from + f.snippet.lines.length - 1} of ${f.path} at that time):\n\`\`\`\n${f.snippet.lines.join('\n')}\n\`\`\``
+    : '';
+  const fix = f.fix?.diff && f.fix.status === 'applied' ? `\n\nAn automatic fix was applied for it:\n\`\`\`diff\n${f.fix.diff.slice(0, 12000)}\n\`\`\`` : '';
+  return `A code review reported the finding below against ${describeTarget(job.target)}. Decide whether the problem it describes still exists in the CURRENT code: the files as they are now in the repository at the current working directory. Lines may have moved, the code may have been rewritten, renamed or deleted, and the fix may have been done by hand or somewhere else.
+
+${findingBrief({ ...f, fix: null })}${notesBlock(guard)}${snip}${fix}
+
+Read ${f.path} as it is now, find the code the finding is about, and use Grep to follow it if it moved. Do not modify anything. Then decide:
+- "resolved": the problem can no longer happen in the current code (fixed, or the code is gone).
+- "still_present": the problem is still there as described.
+- "partially": some of it is addressed but part of the problem remains; say which part.
+- "unclear": you can't tell from the code (say why).
+Don't judge the code by how it looked before; only what is there now counts. Precision matters: call it "resolved" only when you checked that the problem can no longer occur.`;
+}
+
+export async function checkResolved(jobId, findingIds, agentType = null) {
+  const job = getJob(jobId);
+  if (!job) throw Object.assign(new Error('Review not found'), { status: 404 });
+  const tools = await detectTools();
+  const agent = agentFor(job, agentType);
+  requireAgent(tools, agent.type);
+  if (!job._children) job._children = new Set();
+  const ids = new Set(Array.isArray(findingIds) ? findingIds : [findingIds]);
+  const todo = job.findings.filter((f) => ids.has(f.id) && !['queued', 'running'].includes(f.resolution?.status));
+  if (!todo.length) throw Object.assign(new Error('Nothing to check: those findings are already being checked'), { status: 400 });
+  for (const f of todo) f.resolution = { status: 'queued', agent: agent.type, steps: [], at: new Date().toISOString() };
+  touch(job, { save: true });
+  const guard = loadGuard(job.repo);
+  let next = 0;
+  const worker = async () => {
+    while (next < todo.length) {
+      const f = todo[next++];
+      if (f.resolution?.status !== 'queued') continue;
+      const res = f.resolution;
+      res.status = 'running';
+      touch(job);
+      try {
+        const r = await runAgent(job, tools, agent, {
+          prompt: resolutionPrompt(job, f, guard),
+          mode: 'read',
+          schema: RESOLUTION_SCHEMA,
+          onTool: (name, input) => {
+            res.steps = [...res.steps.slice(-5), describeToolUse(name, input)];
+            touch(job);
+          },
+        });
+        job.stats.costUsd += r.costUsd;
+        job.stats.inputTokens += r.inputTokens;
+        job.stats.outputTokens += r.outputTokens;
+        const v = r.structured;
+        if (v && RESOLUTIONS.includes(v.status)) {
+          Object.assign(res, { status: 'done', verdict: v.status, reason: String(v.reason || '').slice(0, 2000), location: String(v.location || '').slice(0, 200) });
+        } else {
+          Object.assign(res, { status: 'failed', reason: (r.error || `${agentLabel(agent.type)} did not give a verdict`).split('\n')[0].slice(0, 400) });
+        }
+      } catch (err) {
+        Object.assign(res, { status: 'failed', reason: String(err?.message || err).slice(0, 400) });
+      }
+      res.at = new Date().toISOString();
+      delete res.steps;
+      touch(job, { save: true });
+    }
+  };
+  Promise.all(Array.from({ length: Math.min(loadSettings().concurrency, todo.length) }, worker)).catch((err) => console.error('checkResolved failed:', err));
+  return { queued: todo.map((f) => f.id), agent: agent.type };
+}
+
+export function clearResolution(jobId, findingId) {
+  const job = getJob(jobId);
+  const f = job?.findings.find((x) => x.id === findingId);
+  if (!f) throw Object.assign(new Error('Finding not found'), { status: 404 });
+  if (['queued', 'running'].includes(f.resolution?.status)) throw Object.assign(new Error('Wait for the check to finish'), { status: 409 });
+  delete f.resolution;
+  touch(job, { save: true });
+  return { ok: true };
 }
 
 export function ignoreFinding(jobId, findingId, reason, remember) {

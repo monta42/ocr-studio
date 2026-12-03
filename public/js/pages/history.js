@@ -1,6 +1,6 @@
 // History: every review, filterable by project, type and text.
 
-import { view, api, esc, icon, ago, money, plural, SEVS } from '../core.js';
+import { view, api, esc, icon, ago, money, plural, SEVS, engineLabel } from '../core.js';
 
 const H = { project: '', kind: '', q: '' };
 const KIND = { workspace: 'Uncommitted', range: 'Branch', commit: 'Commit', scan: 'Scan' };
@@ -27,7 +27,7 @@ export async function pageHistory() {
                 (r) => `<a class="history-item" href="#/review/${r.id}">
                   <div style="min-width:0">
                     <div class="row wrap"><b>${esc(r.repoName)}</b><span class="tag">${r.verifies ? 'Verification' : KIND[r.target.kind] || r.target.kind}</span><span class="muted ellipsis">${esc(r.title)}</span></div>
-                    <div class="faint" style="font-size:12.5px;margin-top:3px">${ago(r.createdAt)} · ${plural(r.fileCount, 'file')} · ${r.engine.type === 'claude' ? `Claude ${esc(r.engine.model)}` : 'OCR agent'} · ${r.handled}/${r.findingCount} handled${r.fixesApplied ? ` · ${r.fixesApplied} fixed` : ''}${r.costUsd ? ` · ${money(r.costUsd)}` : ''}</div>
+                    <div class="faint" style="font-size:12.5px;margin-top:3px">${ago(r.createdAt)} · ${plural(r.fileCount, 'file')} · ${esc(engineLabel(r.engine))} · ${r.handled}/${r.findingCount} handled${r.fixesApplied ? ` · ${r.fixesApplied} fixed` : ''}${r.costUsd ? ` · ${money(r.costUsd)}` : ''}</div>
                   </div>
                   <div class="row wrap" style="justify-content:flex-end;gap:4px">
                     ${r.status === 'running' ? '<span class="pill run"><i class="dot run"></i> running</span>' : r.status !== 'done' ? `<span class="pill warn">${esc(r.status)}</span>` : ''}

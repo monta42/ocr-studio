@@ -1,11 +1,11 @@
 // Review page: header, progress, tabs and all interaction wiring.
 
-import { S, selectRepo, $, $$, view, api, esc, toast, icon, dur, money, kfmt, plural, ago, onLeave, bindKeys, setPref, openInEditor, copyText, download, modal, confirmDialog } from '../core.js';
+import { S, selectRepo, $, $$, view, api, esc, toast, icon, dur, money, kfmt, plural, ago, onLeave, bindKeys, setPref, openInEditor, copyText, download, modal, confirmDialog, agentSwitch, agentLabel, currentAgent, engineLabel } from '../core.js';
 import { openGuardrails } from '../guardrails.js';
 import { RV, resetRV, visibleFindings, pickable, needsYou, flagged, unchecked, inFlight, isFixed, STATUS_FILTERS } from '../review/state.js';
 import { renderFindingsTab, renderSelectionBar, KEY_HELP } from '../review/findings.js';
 import { renderChangesTab, renderFilesTab, renderActivityTab, renderCompareTab, renderCodeTab, undoHunk, commitChanges } from '../review/tabs.js';
-import { quickFix, fixDialog, proposalWizard, ignoreDialog, markMany, ask, copyForClaude, undoFix, decide, undoBatch } from '../review/fixflow.js';
+import { quickFix, fixDialog, proposalWizard, ignoreDialog, markMany, ask, copyForClaude, undoFix, decide, undoBatch, checkResolved } from '../review/fixflow.js';
 
 export async function pageReview(id, fid) {
   resetRV();
@@ -57,7 +57,16 @@ function connect(id) {
     const live = (j) => (j?.findings || []).filter(inFlight).map((f) => f.id);
     for (const x of live(RV.job)) RV.fixWatch.add(x);
     const beforeApplied = (RV.job?.findings || []).filter((f) => f.fix?.status === 'applied').length;
+    const checking = (j) => (j?.findings || []).filter((f) => ['queued', 'running'].includes(f.resolution?.status)).map((f) => f.id);
+    const wasChecking = checking(RV.job);
     RV.job = { ...RV.job, ...job };
+    if (wasChecking.length && !checking(job).length) {
+      const done = job.findings.filter((f) => wasChecking.includes(f.id) && f.resolution?.status === 'done');
+      const c = (v) => done.filter((f) => f.resolution.verdict === v).length;
+      const parts = [`${c('resolved')} resolved`, c('still_present') && `${c('still_present')} still present`, c('partially') && `${c('partially')} partly resolved`, c('unclear') && `${c('unclear')} unclear`].filter(Boolean);
+      const failed = wasChecking.length - done.length;
+      toast(`Checks finished: ${parts.join(', ')}${failed ? `, ${failed} failed` : ''}`);
+    }
     const now = live(job);
     for (const x of now) RV.fixWatch.add(x);
     if (RV.fixWatch.size && !now.length) {
@@ -140,7 +149,7 @@ function renderReview() {
     cancelled: '<span class="pill warn">Cancelled</span>',
     interrupted: '<span class="pill warn">Interrupted</span>',
   }[j.status];
-  const engine = j.engine.type === 'claude' ? `Claude ${j.engine.model} · ${j.engine.effort} effort` : 'OCR built-in agent';
+  const engine = j.engine.type === 'ocr' ? 'OCR built-in agent' : `${engineLabel(j.engine)}${j.engine.effort ? ` · ${j.engine.effort} effort` : ''}`;
   const fixedCount = j.findings.filter(isFixed).length;
   const needs = j.findings.filter((f) => needsYou(f) || flagged(f)).length;
   const tab = (id, label, extra = '') => `<button data-tab="${id}" class="${RV.tab === id ? 'on' : ''}">${label}${extra}</button>`;
@@ -153,9 +162,10 @@ function renderReview() {
         <p>${esc(engine)} · started ${ago(j.createdAt)}</p>
       </div>
       <div class="actions">
+        <span class="faint" style="font-size:12px">Agent</span>${agentSwitch()}
         ${running ? `<button class="btn danger" data-g="cancel">${icon('x', 14)} Stop review</button>` : ''}
         <button class="btn" data-g="guard">${icon('shield', 14)} Guardrails</button>
-        ${!running && fixedCount && !j.verifies ? `<button class="btn" data-g="verify" title="Re-review the files you fixed and compare">${icon('verify', 14)} Verify fixes</button>` : ''}
+        ${!running && fixedCount && !j.verifies ? `<button class="btn" data-g="check-fixed" title="Ask the agent whether each fixed finding is really gone from the current code (read-only, one small run per finding)">${icon('verify', 14)} Check fixed findings</button><button class="btn" data-g="verify" title="Re-review the files you fixed and compare">${icon('verify', 14)} Verify fixes</button>` : ''}
         <details class="menu"><summary class="btn">${icon('download', 14)} Export</summary><div class="menu-list card">
           <button data-export="md-copy">Copy as Markdown</button><button data-export="md">Download Markdown</button>
           <button data-export="json">Download JSON</button><button data-export="sarif">Download SARIF</button><button data-export="patch">Download fixes as .patch</button></div></details>
@@ -168,7 +178,7 @@ function renderReview() {
       <div class="pc-col">
         <div class="row"><b>${doneFiles} / ${j.files.length} files reviewed</b><span class="grow"></span><span class="muted">${icon('clock', 13)} <span id="elapsed">${dur(running ? Date.now() - Date.parse(j.createdAt) : j.stats.durationMs)}</span>${running ? eta(j) : ''}</span></div>
         <div class="progress ${running ? '' : 'done'}"><div style="width:${running ? Math.max(4, pct) : 100}%"></div></div>
-        <div class="faint" style="font-size:12px;margin-top:4px">${money(j.stats.costUsd)} reported by Claude Code · ${kfmt(j.stats.inputTokens + j.stats.outputTokens)} tokens</div>
+        <div class="faint" style="font-size:12px;margin-top:4px">${money(j.stats.costUsd)} reported by the agent · ${kfmt(j.stats.inputTokens + j.stats.outputTokens)} tokens</div>
       </div>
       <div class="pc-col">
         <div class="row"><b>${handled} / ${total} findings handled</b><span class="grow"></span>${needs ? `<a href="javascript:void 0" data-status-go="needs" class="pill warn">${needs} need you</a>` : ''}</div>
@@ -286,6 +296,13 @@ async function onClick(e) {
     const s = sv.dataset.sevf;
     RV.sev.has(s) ? RV.sev.delete(s) : RV.sev.add(s);
     RV.sel = null;
+    return RV.render();
+  }
+  const ap = el('[data-agent-pick]');
+  if (ap) {
+    if (ap.disabled) return;
+    setPref('agent', ap.dataset.agentPick);
+    toast(`${agentLabel(ap.dataset.agentPick)} will ask, fix and check findings`);
     return RV.render();
   }
   const lay = el('[data-layout]');
@@ -454,6 +471,16 @@ async function findingAction(kind, f) {
       return quickFix(f.id);
     case 'fix-instr':
       return fixDialog([f.id], { focusInstructions: true });
+    case 'check':
+      return checkResolved([f.id]);
+    case 'res-dismiss':
+      try {
+        await api(`/api/reviews/${j.id}/findings/${f.id}/resolution/clear`, { method: 'POST' });
+        delete f.resolution;
+      } catch (err) {
+        toast(err.message, true);
+      }
+      return RV.render();
     case 'done':
       return setMark(f, 'fixed');
     case 'reopen':
@@ -507,6 +534,10 @@ async function globalAction(kind) {
       toast(`${plural(RV.picked.size, 'finding')} marked done`);
       RV.picked.clear();
       return RV.render();
+    case 'bulk-check':
+      await checkResolved(picked());
+      RV.picked.clear();
+      return RV.render();
     case 'bulk-ignore':
       if (await ignoreDialog(picked())) {
         RV.picked.clear();
@@ -536,11 +567,11 @@ async function globalAction(kind) {
       const n = j.findings.filter(unchecked).length;
       const ok = await confirmDialog({
         title: `Re-check ${plural(n, 'applied fix', 'applied fixes')}?`,
-        body: 'Each fix gets a separate, read-only Claude run that judges whether it is safe. Nothing in your code changes; risky or wrong fixes are flagged for you.',
+        body: `Each fix gets a separate, read-only ${agentLabel(currentAgent())} run that judges whether it is safe. Nothing in your code changes; risky or wrong fixes are flagged for you.`,
         ok: 'Re-check',
       });
       if (!ok) return;
-      await api(`/api/reviews/${j.id}/audit-fixes`, { method: 'POST' }).catch((err) => toast(err.message, true));
+      await api(`/api/reviews/${j.id}/audit-fixes`, { method: 'POST', body: { agent: currentAgent() } }).catch((err) => toast(err.message, true));
       return RV.reload();
     }
     case 'refresh-changes':
@@ -589,6 +620,17 @@ async function headerAction(kind) {
         toast(err.message, true);
       }
       return;
+    case 'check-fixed': {
+      const ids = j.findings.filter((f) => isFixed(f) && !['queued', 'running'].includes(f.resolution?.status)).map((f) => f.id);
+      if (!ids.length) return toast('Every fixed finding is already being checked');
+      const ok = await confirmDialog({
+        title: `Check ${plural(ids.length, 'fixed finding')}?`,
+        body: `${agentLabel(currentAgent())} reads the current code for each one and says whether the problem is really gone. Nothing in your code changes. Findings that are still there can be reopened.`,
+        ok: 'Check',
+      });
+      if (!ok) return;
+      return checkResolved(ids);
+    }
     case 'verify': {
       const files = new Set(j.findings.filter(isFixed).map((f) => f.path)).size;
       const ok = await confirmDialog({
@@ -654,6 +696,7 @@ function keyMap() {
     o: onFinding((f) => f.mark !== 'open' && setMark(f, 'open')),
     a: () => RV.job.findings.some(needsYou) && proposalWizard(current()?.id),
     q: onFinding(() => $('[data-ask]')?.focus()),
+    r: onFinding((f) => f.mark !== 'ignored' && !['queued', 'running'].includes(f.resolution?.status) && checkResolved([f.id])),
     c: onFinding((f) => showCode(f.path, f.start_line)),
     e: onFinding((f) => openInEditor(RV.job.repo, f.path, f.start_line)),
     '/': () => {

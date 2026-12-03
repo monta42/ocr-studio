@@ -1,6 +1,6 @@
 // Pure render helpers shared by the review page tabs.
 
-import { esc, md, icon, ago } from '../core.js';
+import { esc, md, icon, ago, agentLabel, currentAgent } from '../core.js';
 import { highlightLines, highlightBlock } from '../highlight.js';
 import { needsYou, flagged, inFlight } from './state.js';
 
@@ -87,10 +87,11 @@ export function fixBox(f) {
   if (!fx) return '';
   const v = fx.verdict;
   const a = fx.audit;
+  const who = agentLabel(fx.agent);
   const label = {
     queued: '<span class="pill">Queued</span> Waiting for a free slot…',
-    running: '<span class="spinner"></span> <b>Claude is writing a fix…</b>',
-    checking: '<span class="spinner"></span> <b>A second Claude run is double-checking the change…</b>',
+    running: `<span class="spinner"></span> <b>${who} is writing a fix…</b>`,
+    checking: `<span class="spinner"></span> <b>A second ${who} run is double-checking the change…</b>`,
     applied: `<span class="pill ok">✓ Fix applied</span> ${fx.approved ? '<span class="tag">approved by you</span>' : v ? '<span class="tag">checked: safe</span>' : a?.verdict === 'safe' ? '<span class="tag">re-checked: safe</span>' : !a ? '<span class="tag">not double-checked</span>' : ''}`,
     proposed: '<span class="pill warn">Needs your approval</span> <span class="muted">Not applied yet; your files are unchanged.</span>',
     rejected: '<span class="pill bad">Rejected by the checker</span> <span class="muted">Not applied.</span>',
@@ -139,7 +140,7 @@ export function threadBox(f, draft = '') {
           <div class="q">${icon('chat', 13)} ${esc(e.q)} <span class="faint">${ago(e.at)}</span></div>
           ${
             e.status === 'running'
-              ? `<div class="a muted"><span class="spinner"></span> Claude is looking${e.steps?.length ? `: ${esc(e.steps[e.steps.length - 1])}` : '…'}</div>`
+              ? `<div class="a muted"><span class="spinner"></span> ${agentLabel(e.agent)} is looking${e.steps?.length ? `: ${esc(e.steps[e.steps.length - 1])}` : '…'}</div>`
               : `<div class="a md ${e.status === 'failed' ? 'failed' : ''}">${md(e.a)}</div>`
           }
         </div>`
@@ -147,7 +148,37 @@ export function threadBox(f, draft = '') {
       .join('')}
     <div class="ask">
       <div class="chips">${QUICK_QUESTIONS.map((q) => `<button class="chip" data-quick="${esc(q)}">${esc(q)}</button>`).join('')}</div>
-      <div class="row" style="margin-top:6px"><input class="grow" data-keep="ask-${f.id}" data-ask placeholder="Ask Claude about this finding… (read-only, nothing is changed)" value="${esc(draft)}" /><button class="btn small" data-ask-go>${icon('chat', 13)} Ask</button></div>
+      <div class="row" style="margin-top:6px"><input class="grow" data-keep="ask-${f.id}" data-ask placeholder="Ask ${agentLabel(currentAgent())} about this finding… (read-only, nothing is changed)" value="${esc(draft)}" /><button class="btn small" data-ask-go>${icon('chat', 13)} Ask</button></div>
     </div>
   </div>`;
+}
+
+const RESOLUTION = {
+  resolved: ['ok', '✓ Resolved'],
+  still_present: ['bad', 'Still present'],
+  partially: ['warn', 'Partly resolved'],
+  unclear: ['', 'Unclear'],
+};
+
+// Result of "Check if resolved": a read-only look at the current code.
+export function resolutionBox(f) {
+  const r = f.resolution;
+  if (!r) return '';
+  const who = agentLabel(r.agent);
+  if (r.status === 'queued' || r.status === 'running') {
+    const step = r.steps?.length ? `: ${esc(r.steps[r.steps.length - 1])}` : '…';
+    return `<div class="fixbox checking"><span class="spinner"></span> <b>${who} is checking whether this is resolved</b><span class="muted">${r.status === 'queued' ? ' (waiting for a free slot)' : step}</span></div>`;
+  }
+  if (r.status === 'failed') {
+    return `<div class="fixbox failed"><div class="row wrap"><span class="pill bad">Check failed</span><span class="muted">${esc(r.reason || '')}</span><span class="grow"></span><button class="btn small ghost" data-act="check">Try again</button><button class="btn small ghost" data-act="res-dismiss">Dismiss</button></div></div>`;
+  }
+  const [cls, text] = RESOLUTION[r.verdict] || RESOLUTION.unclear;
+  const action =
+    r.verdict === 'resolved' && f.mark === 'open'
+      ? `<button class="btn small primary" data-act="done">${icon('check', 13)} Mark done</button>`
+      : ['still_present', 'partially'].includes(r.verdict) && f.mark === 'fixed'
+        ? '<button class="btn small" data-act="reopen">Reopen</button>'
+        : '';
+  return `<div class="fixbox resolution ${r.verdict}"><div class="row wrap"><span class="pill ${cls}">${text}</span><span class="faint">checked by ${who} ${ago(r.at)}${r.location ? ` · now at ${esc(r.location)}` : ''}</span><span class="grow"></span>${action}<button class="btn small ghost" data-act="check" title="Check again">${icon('verify', 13)} Re-check</button><button class="btn small ghost" data-act="res-dismiss" title="Hide this result">✕</button></div>
+    <div class="md" style="margin-top:6px">${md(r.reason || '')}</div></div>`;
 }

@@ -282,3 +282,9 @@ a.history-item { color: var(--text); text-decoration: none !important; }
 .batch-fold { padding: 10px 14px; margin-bottom: 14px; }
 .batch-fold > summary { cursor: pointer; }
 .batch-fold .batch-cards { margin: 12px 0 0; }
+
+/* agent switch (review header) */
+.seg.small button { padding: 4px 10px; font-size: 12px; }
+.seg button:disabled { opacity: 0.45; cursor: not-allowed; }
+.fixbox.resolution.resolved { border-color: var(--ok, #2e7d32); }
+.fixbox.resolution.still_present { border-color: var(--bad, #c62828); }

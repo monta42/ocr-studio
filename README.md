@@ -19,6 +19,7 @@ match review rules          per rule group, in parallel               "Fix with 
 - **Node.js 20+**
 - **Git 2.41+**
 - **[Claude Code](https://claude.com/claude-code)**, installed and logged in. OCR Studio finds the `claude` CLI on your `PATH` or the copy bundled with the Claude desktop app, and you can also set a path in Settings.
+- Or, instead of or next to Claude Code, **[opencode](https://opencode.ai)** with at least one provider logged in (`opencode auth login`). It is found on your `PATH` or in `~/.opencode/bin`.
 - macOS or Linux. Windows should work for reviewing but hasn't been tested.
 
 The `ocr` CLI is installed automatically as an npm dependency; you don't need a global install.
@@ -79,10 +80,12 @@ The sidebar's **project switcher** sets the project for every page.
 - **Two-pane triage**: a compact list on the left, grouped by file or severity, and the full finding on the right. A card view is still available.
 - **Filters**: Open, Needs you, Fixed, Ignored or All; severity chips; type; *high confidence only* (the reviewer rates each finding); and full-text search.
 - **Triage progress**: "32 / 76 handled", plus ETA while a review runs.
-- **Keyboard**: `j`/`k` move · `x` select · `f` fix · `F` fix with instructions · `d` done · `i` ignore · `o` reopen · `a` review waiting changes · `q` ask · `c` code · `e` editor · `/` search · `1`–`5` filters · `?` help.
+- **Keyboard**: `j`/`k` move · `x` select · `f` fix · `F` fix with instructions · `d` done · `i` ignore · `o` reopen · `a` review waiting changes · `q` ask · `r` check if resolved · `c` code · `e` editor · `/` search · `1`–`5` filters · `?` help.
 - **Talk to findings**:
-  - **Ask Claude** answers questions read-only, inline, with quick questions like "Could this be a false positive?".
-  - **Fix with instructions** tells Claude how you want something fixed.
+  - **Agent switch** in the review header picks who asks, fixes and checks: Claude or opencode.
+  - **Ask** answers questions read-only, inline, with quick questions like "Could this be a false positive?".
+  - **Check if resolved** has the agent read the current code and say whether the problem is *resolved*, *still present*, *partly resolved* or *unclear*, with a reason and one-click Mark done / Reopen. Works on one finding, a selection, or every fixed finding at once (**Check fixed findings**), including ones fixed by hand or by a later commit.
+  - **Fix with instructions** tells the agent how you want something fixed.
   - **Ignore with a reason** can remember it, so future reviews of the project stop reporting it.
   - **Copy for Claude Code** gives you a ready prompt for your own session.
 - **Tabs**:
@@ -116,12 +119,13 @@ Automatic fixes can be wrong in ways a code review won't catch, such as changing
 ## Reviewers
 
 - **Claude Code** (default) — uses your existing Claude Code login. Choose Haiku / Sonnet / Opus and thinking effort. Reviews run with `Read`, `Grep`, `Glob` only. Your personal hooks, MCP servers and skills are not loaded, so runs are fast and can't stall.
+- **opencode** — uses any provider opencode is logged in to. Set the model (`provider/model`, see `opencode models`) and an optional variant in Settings. Each run gets its own opencode agent through `OPENCODE_CONFIG_CONTENT` that denies everything except `read`, `grep`, `glob` and `list` (plus `edit` of the one target file for fixes), so there is no shell, web or sub-agent access. opencode has no structured-output flag, so the answer is asked for as JSON in the prompt, parsed, and asked for once more if it doesn't parse.
 - **OCR built-in agent** — OCR's own agent with an API key. Optional; enable with `node_modules/.bin/ocr config provider`.
 
 ## Privacy and data
 
 - Everything runs on your machine. The server listens on `127.0.0.1` only and rejects requests from other sites.
-- Code leaves your machine only through Claude Code, the same way as when you use Claude Code directly.
+- Code leaves your machine only through Claude Code or opencode (whichever you use), the same way as when you use them directly.
 - Reviews, guardrails, settings and fix backups are stored in `~/.ocr-studio`, never in your repository. Delete that folder to remove them.
 
 ## Notes

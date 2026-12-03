@@ -1,6 +1,6 @@
 // Scan & audit: pick parts of a codebase and read every line.
 
-import { $, view, esc, api, toast, I, MODELS, EFFORTS, S, savePrefs, keepScroll, toolsMissingBanner } from '../core.js';
+import { $, view, esc, api, toast, I, MODELS, EFFORTS, S, savePrefs, keepScroll, toolsMissingBanner, agentReady, agentLabel } from '../core.js';
 import { openRepoPicker } from '../repo-picker.js';
 import { openGuardrails } from '../guardrails.js';
 
@@ -134,7 +134,8 @@ export function renderScan() {
     treeBody = shown.length ? renderTreeNode(buildTree(shown), 0, !!filtering) : `<div class="muted" style="padding:16px">No files match “${esc(SC.filter)}”.</div>`;
   }
   const preset = AUDIT_PRESETS.find((p) => p.id === SC.preset) || AUDIT_PRESETS[1];
-  const ready = sum.files > 0 && !SC.loading && !S.starting && t.ocr && (S.engine.type === 'claude' ? t.claude : t.ocrNative);
+  const ready = sum.files > 0 && !SC.loading && !S.starting && t.ocr && (S.engine.type === 'ocr' ? t.ocrNative : agentReady(S.engine.type));
+  const engines = [['claude', 'Claude Code', !!t.claude], ['opencode', 'opencode', !!t.opencode], ['ocr', 'OCR agent', !!t.ocrNative]].filter((x) => x[2]);
 
   view.innerHTML = `
     <div class="page-head scan-head">
@@ -204,15 +205,17 @@ export function renderScan() {
         <div class="card section">
           <h2 class="section-title">3 · Auditor</h2>
           ${
-            t.ocrNative
-              ? `<div class="seg" id="engine" style="margin-bottom:12px"><button data-v="claude" class="${S.engine.type === 'claude' ? 'on' : ''}">Claude Code</button><button data-v="ocr" class="${S.engine.type === 'ocr' ? 'on' : ''}">OCR agent</button></div>`
+            engines.length > 1
+              ? `<div class="seg" id="engine" style="margin-bottom:12px">${engines.map(([id, label]) => `<button data-v="${id}" class="${S.engine.type === id ? 'on' : ''}">${label}</button>`).join('')}</div>`
               : `<div class="muted" style="font-size:13px;margin-bottom:12px">${I.spark.replace('<svg', '<svg width="14" height="14" style="vertical-align:-2px"')} Claude Code, read-only access to the repository.</div>`
           }
           ${
             S.engine.type === 'claude'
               ? `<div class="field"><label>Model</label><div class="seg" id="model">${MODELS.map((m) => `<button data-v="${m.id}" class="${S.engine.model === m.id ? 'on' : ''}">${m.label}<small>${m.note}</small></button>`).join('')}</div></div>
                  <div class="field" style="margin-top:10px"><label>Thinking effort</label><div class="seg" id="effort">${EFFORTS.map((x) => `<button data-v="${x}" class="${S.engine.effort === x ? 'on' : ''}">${x[0].toUpperCase() + x.slice(1)}</button>`).join('')}</div></div>`
-              : ''
+              : S.engine.type === 'opencode'
+                ? `<div class="muted" style="font-size:13px">Model <b>${esc(S.health.settings.opencodeModel || 'opencode default')}</b> · <a href="#/settings">change in Setup</a></div>`
+                : ''
           }
           <details style="margin-top:12px"><summary class="muted" style="cursor:pointer;font-size:13px">Advanced: exclude patterns</summary>
             <div class="row" style="margin-top:8px"><input id="exclude" class="grow mono" placeholder="**/*.test.ts, migrations/**" value="${esc(S.exclude)}" /><button class="btn small" id="apply-exclude">Apply</button></div>
@@ -223,10 +226,10 @@ export function renderScan() {
           <div class="est-grid">
             <div><div class="n">${sum.files}</div><div class="l">files</div></div>
             <div><div class="n">${fmtLines(sum.lines)}</div><div class="l">lines to read</div></div>
-            <div><div class="n">${sum.batches}</div><div class="l">Claude runs</div></div>
+            <div><div class="n">${sum.batches}</div><div class="l">${S.engine.type === 'ocr' ? 'agent runs' : `${agentLabel(S.engine.type)} runs`}</div></div>
             <div><div class="n">~${sum.minutes}m</div><div class="l">rough time</div></div>
           </div>
-          ${sum.big ? `<div class="banner warn" style="margin:12px 0 0">⚠️ <div>This is a large scan and will use a fair share of your Claude usage. Consider narrowing it to the folders you care about most.</div></div>` : ''}
+          ${sum.big ? `<div class="banner warn" style="margin:12px 0 0">⚠️ <div>This is a large scan and will use a fair share of your ${S.engine.type === 'opencode' ? 'provider' : 'Claude'} usage. Consider narrowing it to the folders you care about most.</div></div>` : ''}
           <button class="btn primary big" id="start" style="width:100%;margin-top:14px" ${ready ? '' : 'disabled'}>${S.starting ? '<span class="spinner"></span> Starting…' : `${I.scan} Start ${preset.label.toLowerCase()}`}</button>
           ${sum.files ? '' : '<div class="faint" style="text-align:center;margin-top:8px;font-size:12.5px">Tick files or folders on the left to begin.</div>'}
         </div>

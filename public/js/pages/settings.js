@@ -8,7 +8,7 @@ export async function pageSettings() {
   const { tools: t, settings: s } = S.health;
   const status = (ok, text) => `<span class="pill ${ok ? 'ok' : 'bad'}">${ok ? '✓' : '✕'} ${esc(text)}</span>`;
   view.innerHTML = `
-    <div class="page-head"><div><h1>Setup &amp; settings</h1><p>OCR Studio drives two command-line tools for you. Both need to be available.</p></div>
+    <div class="page-head"><div><h1>Setup &amp; settings</h1><p>OCR Studio drives command-line tools for you: the OCR CLI, plus Claude Code or opencode (or both) as the coding agent.</p></div>
       <div class="actions"><button class="btn" id="recheck">Re-check tools</button></div></div>
 
     <div class="card section">
@@ -18,6 +18,24 @@ export async function pageSettings() {
       <div class="field" style="margin-top:12px"><label>Custom path (optional)</label>
         <div class="row"><input id="claudePath" class="grow mono" placeholder="Auto-detect" value="${esc(s.claudePath)}" /><button class="btn" id="save-claude">Save</button></div>
         <div class="help">Auto-detect checks the Claude desktop app's bundled CLI and your PATH, and skips binaries that cannot run on this Mac.</div></div>
+    </div>
+
+    <div class="card section">
+      <h2 class="section-title">${icon('wand', 18)} opencode ${status(!!t.opencode, t.opencode ? t.opencode.version : 'not found (optional)')}</h2>
+      <p class="section-sub">An alternative agent that can use any provider opencode is logged in to (<code>opencode auth login</code>). Runs get their own permissions: reviews, questions and checks are read-only, and a fix may edit only its target file. No shell commands, web access or sub-agents.</p>
+      <dl class="kv"><dt>Binary</dt><dd class="mono">${esc(t.opencode?.path || '—')}</dd></dl>
+      <div class="grid2" style="margin-top:12px">
+        <div class="field"><label>Custom path (optional)</label><input id="opencodePath" class="mono" placeholder="Auto-detect" value="${esc(s.opencodePath || '')}" /><div class="help">Auto-detect checks your PATH and ~/.opencode/bin.</div></div>
+        <div class="field"><label>Model</label><input id="opencodeModel" class="mono" placeholder="opencode default" value="${esc(s.opencodeModel || '')}" /><div class="help">provider/model, as listed by <code>opencode models</code>. Empty uses opencode's own default.</div></div>
+        <div class="field"><label>Variant (optional)</label><input id="opencodeVariant" class="mono" placeholder="default" value="${esc(s.opencodeVariant || '')}" /><div class="help">Provider-specific reasoning effort, such as high or max. Leave empty if your model has none.</div></div>
+      </div>
+      <div class="row" style="margin-top:12px"><button class="btn" id="save-opencode">Save</button></div>
+    </div>
+
+    <div class="card section">
+      <h2 class="section-title">${icon('chat', 18)} Default agent</h2>
+      <p class="section-sub">Which agent asks about, fixes and checks findings. You can switch per browser at the top of any review.</p>
+      <div class="seg" id="agent">${[['claude', 'Claude Code', !!t.claude], ['opencode', 'opencode', !!t.opencode]].map(([id, label, ok]) => `<button data-v="${id}" class="${s.agent === id ? 'on' : ''}" ${ok ? '' : 'disabled title="not found"'}>${label}</button>`).join('')}</div>
     </div>
 
     <div class="card section">
@@ -52,8 +70,8 @@ export async function pageSettings() {
     <div class="card section">
       <h2 class="section-title">Review defaults</h2>
       <div class="grid2" style="margin-top:10px">
-        <div class="field"><label>Parallel Claude runs</label><input id="concurrency" type="number" min="1" max="8" value="${s.concurrency}" /><div class="help">How many batches are reviewed at the same time (1–8).</div></div>
-        <div class="field"><label>Files per batch</label><input id="filesPerBatch" type="number" min="1" max="12" value="${s.filesPerBatch}" /><div class="help">Smaller batches = more focused reviews, more Claude runs.</div></div>
+        <div class="field"><label>Parallel agent runs</label><input id="concurrency" type="number" min="1" max="8" value="${s.concurrency}" /><div class="help">How many batches are reviewed at the same time (1–8).</div></div>
+        <div class="field"><label>Files per batch</label><input id="filesPerBatch" type="number" min="1" max="12" value="${s.filesPerBatch}" /><div class="help">Smaller batches = more focused reviews, more agent runs.</div></div>
       </div>
       <div class="row" style="margin-top:14px"><button class="btn primary" id="save-defaults">Save defaults</button>
         <button class="btn" id="notif">Enable desktop notifications</button></div>
@@ -86,6 +104,15 @@ export async function pageSettings() {
     toast('Tools re-checked');
   });
   $('#save-claude').addEventListener('click', () => save({ claudePath: $('#claudePath').value.trim() }));
+  $('#save-opencode').addEventListener('click', () =>
+    save({ opencodePath: $('#opencodePath').value.trim(), opencodeModel: $('#opencodeModel').value.trim(), opencodeVariant: $('#opencodeVariant').value.trim() })
+  );
+  view.querySelectorAll('#agent button').forEach((b) =>
+    b.addEventListener('click', () => {
+      setPref('agent', null);
+      save({ agent: b.dataset.v });
+    })
+  );
   $('#save-defaults').addEventListener('click', () => save({ concurrency: $('#concurrency').value, filesPerBatch: $('#filesPerBatch').value }));
   $('#notif').addEventListener('click', async () => {
     if (!('Notification' in window)) return toast('Notifications are not supported in this browser', true);

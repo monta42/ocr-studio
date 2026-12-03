@@ -1,7 +1,7 @@
 // Everything that changes code or a finding's state: the pre-fix dialog,
 // the approval wizard, ignore-with-reason, questions, and Claude Code prompts.
 
-import { api, esc, toast, icon, modal, confirmDialog, copyText, pref, setPref, plural } from '../core.js';
+import { api, esc, toast, icon, modal, confirmDialog, copyText, pref, setPref, plural, currentAgent, agentLabel } from '../core.js';
 import { RV, needsYou } from './state.js';
 import { renderPatch } from './render.js';
 
@@ -13,10 +13,11 @@ export function getFixMode() {
 }
 
 async function sendFix(ids, mode, instructions) {
-  await api(`/api/reviews/${RV.job.id}/fix`, { method: 'POST', body: { ids, mode, instructions } });
+  const agent = currentAgent();
+  await api(`/api/reviews/${RV.job.id}/fix`, { method: 'POST', body: { ids, mode, instructions, agent } });
   for (const id of ids) {
     const f = RV.job.findings.find((x) => x.id === id);
-    if (f) f.fix = { status: 'queued', log: [], instructions };
+    if (f) f.fix = { status: 'queued', log: [], instructions, agent };
   }
   RV.connect?.();
   render();
@@ -26,7 +27,7 @@ async function sendFix(ids, mode, instructions) {
 export async function quickFix(id) {
   try {
     await sendFix([id], getFixMode(), '');
-    toast('Claude is fixing it. A second run will double-check the change.');
+    toast(`${agentLabel(currentAgent())} is fixing it. A second run will double-check the change.`);
   } catch (err) {
     toast(err.message, true);
   }
@@ -72,11 +73,11 @@ async function fixDialogInner(ids, { focusInstructions = false } = {}) {
 
         <div class="field" style="margin-top:14px"><label>How should changes be applied?</label>
           <div class="seg" data-mode>
-            <button data-v="auto" class="${mode === 'auto' ? 'on' : ''}">Auto-apply safe<small>a second Claude run checks each change; risky ones wait</small></button>
+            <button data-v="auto" class="${mode === 'auto' ? 'on' : ''}">Auto-apply safe<small>a second ${agentLabel(currentAgent())} run checks each change; risky ones wait</small></button>
             <button data-v="ask" class="${mode === 'ask' ? 'on' : ''}">Ask me first<small>every change waits for your approval</small></button>
           </div></div>
 
-        <div class="field" style="margin-top:14px"><label>Instructions for Claude <span class="faint">(optional, for all of these)</span></label>
+        <div class="field" style="margin-top:14px"><label>Instructions for ${agentLabel(currentAgent())} <span class="faint">(optional, for all of these)</span></label>
           <textarea data-instr rows="${focusInstructions ? 4 : 2}" placeholder="e.g. Keep the public API unchanged. Prefer guard clauses. Don't touch logging.">${esc(RV.drafts.__instr || '')}</textarea></div>
 
         ${
@@ -259,8 +260,26 @@ export async function markMany(ids, mark) {
 
 export async function ask(f, question) {
   try {
-    const entry = await api(`/api/reviews/${RV.job.id}/findings/${f.id}/ask`, { method: 'POST', body: { question } });
+    const entry = await api(`/api/reviews/${RV.job.id}/findings/${f.id}/ask`, { method: 'POST', body: { question, agent: currentAgent() } });
     f.thread = [...(f.thread || []), entry];
+    RV.connect?.();
+    render();
+  } catch (err) {
+    toast(err.message, true);
+  }
+}
+
+// Read-only check of whether each finding is still in the current code.
+export async function checkResolved(ids) {
+  if (!ids.length) return;
+  try {
+    const agent = currentAgent();
+    const r = await api(`/api/reviews/${RV.job.id}/check-resolved`, { method: 'POST', body: { ids, agent } });
+    for (const id of r.queued) {
+      const f = RV.job.findings.find((x) => x.id === id);
+      if (f) f.resolution = { status: 'queued', agent: r.agent, steps: [] };
+    }
+    toast(`${agentLabel(r.agent)} is checking ${plural(r.queued.length, 'finding')} against the current code`);
     RV.connect?.();
     render();
   } catch (err) {

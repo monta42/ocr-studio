@@ -99,7 +99,7 @@ function render(d) {
             <div><div class="n">${kfmt(u.tokens)}</div><div class="l">tokens</div></div>
           </div>
           <div class="spark-wrap">${sparkline(u.byDay.map((x) => x.reviews), { w: 240, h: 40 })}<div class="row faint" style="font-size:11px;justify-content:space-between"><span>${u.byDay[0].day.slice(5)}</span><span>reviews per day</span><span>today</span></div></div>
-          <div class="faint" style="font-size:12px;margin-top:8px">${money(u.costUsd)} as reported by Claude Code. On a Claude subscription this counts toward your usage limits rather than a bill.</div>
+          <div class="faint" style="font-size:12px;margin-top:8px">${money(u.costUsd)} as reported by the agents. On a Claude subscription this counts toward your usage limits rather than a bill; opencode reports cost only for providers that bill per token.</div>
         </div>
         <div class="card section">
           <div class="row"><h2 class="section-title grow">${icon('project', 16)} Projects</h2><a href="#/projects">All →</a></div>
