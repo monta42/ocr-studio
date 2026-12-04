@@ -134,6 +134,7 @@ export function renderScan() {
     treeBody = shown.length ? renderTreeNode(buildTree(shown), 0, !!filtering) : `<div class="muted" style="padding:16px">No files match “${esc(SC.filter)}”.</div>`;
   }
   const preset = AUDIT_PRESETS.find((p) => p.id === SC.preset) || AUDIT_PRESETS[1];
+  const ocrAgent = S.engine.type === 'ocr';
   const ready = sum.files > 0 && !SC.loading && !S.starting && t.ocr && (S.engine.type === 'ocr' ? t.ocrNative : agentReady(S.engine.type));
   const engines = [['claude', 'Claude Code', !!t.claude], ['opencode', 'opencode', !!t.opencode], ['ocr', 'OCR agent', !!t.ocrNative]].filter((x) => x[2]);
 
@@ -194,8 +195,9 @@ export function renderScan() {
         <div class="card section">
           <h2 class="section-title">2 · Audit goal</h2>
           <div class="presets">${AUDIT_PRESETS.map(
-            (p) => `<button class="preset ${SC.preset === p.id ? 'selected' : ''}" data-preset="${p.id}"><span class="em">${p.icon}</span><span><b>${p.label}</b><small>${p.desc}</small></span></button>`
+            (p) => `<button class="preset ${SC.preset === p.id && !ocrAgent ? 'selected' : ''}" data-preset="${p.id}" ${ocrAgent ? 'disabled' : ''}><span class="em">${p.icon}</span><span><b>${p.label}</b><small>${p.desc}</small></span></button>`
           ).join('')}</div>
+          ${ocrAgent ? '<div class="help" style="margin-top:8px">The OCR agent runs its own full review and ignores the audit goal. Goals apply to Claude Code and opencode.</div>' : ''}
           <div class="field" style="margin-top:14px">
             <label>What is this code for? <span class="faint">(optional)</span></label>
             <textarea id="background" rows="3" placeholder="e.g. Payment webhook handlers; inputs come from the internet.">${esc(S.background)}</textarea>
@@ -230,7 +232,7 @@ export function renderScan() {
             <div><div class="n">~${sum.minutes}m</div><div class="l">rough time</div></div>
           </div>
           ${sum.big ? `<div class="banner warn" style="margin:12px 0 0">⚠️ <div>This is a large scan and will use a fair share of your ${S.engine.type === 'opencode' ? 'provider' : 'Claude'} usage. Consider narrowing it to the folders you care about most.</div></div>` : ''}
-          <button class="btn primary big" id="start" style="width:100%;margin-top:14px" ${ready ? '' : 'disabled'}>${S.starting ? '<span class="spinner"></span> Starting…' : `${I.scan} Start ${preset.label.toLowerCase()}`}</button>
+          <button class="btn primary big" id="start" style="width:100%;margin-top:14px" ${ready ? '' : 'disabled'}>${S.starting ? '<span class="spinner"></span> Starting…' : `${I.scan} Start ${ocrAgent ? 'scan' : preset.label.toLowerCase()}`}</button>
           ${sum.files ? '' : '<div class="faint" style="text-align:center;margin-top:8px;font-size:12.5px">Tick files or folders on the left to begin.</div>'}
         </div>
       </div>
@@ -333,7 +335,8 @@ function bindScan() {
 }
 
 async function startScan() {
-  const preset = AUDIT_PRESETS.find((p) => p.id === SC.preset);
+  const preset = AUDIT_PRESETS.find((p) => p.id === SC.preset) || AUDIT_PRESETS[1];
+  const ocrAgent = S.engine.type === 'ocr';
   S.starting = true;
   keepScroll(renderScan);
   try {
@@ -345,8 +348,8 @@ async function startScan() {
         exclude: S.exclude,
         files: [...SC.sel],
         engine: S.engine,
-        focus: preset.focus,
-        label: preset.label,
+        focus: ocrAgent ? [] : preset.focus,
+        label: ocrAgent ? 'OCR scan' : preset.label,
         background: S.background,
       },
     });

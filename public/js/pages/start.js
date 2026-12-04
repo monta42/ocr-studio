@@ -208,7 +208,8 @@ function renderReviewerSection() {
     }
     <div class="field" style="margin-top:16px">
       <label>Look for</label>
-      <div class="chips" id="focus">${Object.entries(FOCUS_LABELS).map(([k, l]) => `<button class="chip ${S.focus.has(k) ? 'on' : ''}" data-k="${k}">${l}</button>`).join('')}</div>
+      <div class="chips" id="focus">${Object.entries(FOCUS_LABELS).map(([k, l]) => `<button class="chip ${S.focus.has(k) ? 'on' : ''}" data-k="${k}" ${e.type === 'ocr' ? 'disabled' : ''}>${l}</button>`).join('')}</div>
+      ${e.type === 'ocr' ? '<div class="help">The OCR agent uses its own review rules. Focus areas apply to Claude Code and opencode.</div>' : ''}
     </div>
     <div class="field" style="margin-top:16px">
       <label>Context for the reviewer <span class="faint">(optional)</span></label>
@@ -320,7 +321,7 @@ export async function startReview() {
         exclude: S.exclude,
         files: [...S.selected],
         engine: S.engine,
-        focus: [...S.focus],
+        focus: S.engine.type === 'ocr' ? [] : [...S.focus],
         background: S.background,
       },
     });
