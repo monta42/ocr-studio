@@ -236,6 +236,7 @@ export async function startReview(opts) {
   if (!files.length) throw new Error('Nothing to review: no reviewable files were selected.');
 
   const target = { ...opts.target, mergeBase: preview.mergeBase || opts.target.mergeBase };
+  const engine = engineFor(opts.engine, settings);
   const job = {
     id: newId(),
     title: opts.label ? `${String(opts.label).slice(0, 40)} · ${describeTarget(target)}` : describeTarget(target),
@@ -244,8 +245,9 @@ export async function startReview(opts) {
     label: opts.label || '',
     verifies: opts.verifies || null,
     target,
-    engine: engineFor(opts.engine, settings),
-    focus: opts.focus || Object.keys(FOCUS_AREAS).filter((k) => k !== 'style'),
+    engine,
+    // OCR's own agent has no focus option, so none is recorded for it.
+    focus: engine.type === 'ocr' ? [] : opts.focus?.length ? opts.focus : Object.keys(FOCUS_AREAS).filter((k) => k !== 'style'),
     background: (opts.background || '').slice(0, 8000),
     exclude: opts.exclude || '',
     status: 'running',

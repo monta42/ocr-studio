@@ -224,6 +224,8 @@ textarea { resize: vertical; width: 100%; }
 }
 .chip.on { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
 #focus .chip.on::before { content: '✓'; font-weight: 800; }
+.chip:disabled, .preset:disabled { opacity: 0.5; cursor: not-allowed; }
+.preset:disabled:hover { border-color: var(--border); }
 .chip .count { font-size: 11px; opacity: 0.75; }
 
 .field { display: grid; gap: 5px; }
