@@ -1,17 +1,26 @@
-# OCR Studio
+# OCR Studio: a GUI for Open Code Review
 
-A local web app for [Open Code Review](https://github.com/alibaba/open-code-review) (OCR) that uses **Claude Code** as the reviewer. Review a diff or audit whole files, triage the findings, let Claude fix them behind a second safety check, and verify the result, all in your browser. You don't need an API key; it uses your existing Claude Code login.
+**A web interface (GUI) for [Open Code Review](https://github.com/alibaba/open-code-review) (OCR), with Claude Code or opencode as the AI code reviewer.** Review a diff or audit whole files, triage the findings, let the agent fix them behind a second safety check, and verify the result, all in your browser. With Claude Code you don't need an API key: it uses your existing login. With opencode you can use any provider it is logged in to.
 
-> OCR Studio is an independent project. It is not affiliated with or endorsed by Alibaba or Anthropic.
+> **Credit where it's due.** OCR Studio was created by **[Hung Ngo](https://github.com/hungnv26)**. The original project is **[hungnv26/ocr-studio](https://github.com/hungnv26/ocr-studio)**, and all of its core design (the review workbench, safe fixing, verification, guardrails) is their work. Thank you, Hung!
+>
+> This fork ([monta42/ocr-studio](https://github.com/monta42/ocr-studio)) adds:
+> - **opencode** as an alternative agent to Claude Code, for reviews, questions, fixes and checks
+> - **Check if resolved**, which asks the agent whether a finding is still present in the current code
+> - **Runs from the OCR CLI**: import and triage `ocr review` / `ocr scan` sessions you started in the terminal
+
+**Keywords:** Open Code Review GUI · OCR GUI · OCR web UI · code review interface · code review dashboard · AI code review · LLM code review · Claude Code GUI · opencode GUI · review findings triage · automated code fixes · local, self-hosted code review tool
+
+> OCR Studio is an independent project. It is not affiliated with or endorsed by Alibaba, Anthropic or the opencode authors.
 
 ![The OCR Studio review workbench: findings grouped by file on the left, the selected finding with code, suggested change and applied fix on the right](docs/screenshots/workbench.png)
 
 ```
-OCR (deterministic)                Claude Code (judgement)              You
-──────────────────                 ───────────────────────              ───
-pick reviewable files  ──►  one isolated, read-only Claude run   ──►  triage findings,
-match review rules          per rule group, in parallel               "Fix with Claude",
-                            returns structured findings               undo, export
+OCR (deterministic)                Claude Code or opencode (judgement)   You
+──────────────────                 ───────────────────────────────────   ───
+pick reviewable files  ──►  one isolated, read-only agent run     ──►  triage findings,
+match review rules          per rule group, in parallel                "Fix with …",
+                            returns structured findings                check, undo, export
 ```
 
 ## Requirements
@@ -27,7 +36,8 @@ The `ocr` CLI is installed automatically as an npm dependency; you don't need a 
 ## Install and start
 
 ```bash
-git clone https://github.com/hungnv26/ocr-studio.git
+git clone https://github.com/monta42/ocr-studio.git   # this fork, with opencode
+# or the original: https://github.com/hungnv26/ocr-studio.git
 cd ocr-studio
 npm install
 npm start          # opens http://localhost:4317
@@ -39,11 +49,11 @@ Then choose a repository and either **Review changes** (uncommitted work, a bran
 
 ## A quick tour
 
-**Triage, ask, fix.** Each finding shows its code and the reviewer's suggestion. Ask Claude about it right there, or let Claude fix it. Every fix gets a second, independent check before it stays in your code.
+**Triage, ask, fix.** Each finding shows its code and the reviewer's suggestion. Ask the agent (Claude Code or opencode) about it right there, let it fix it, or have it check whether the problem is already resolved. Every fix gets a second, independent check before it stays in your code.
 
 ![A fixed finding with its patch, the checker's verdict, and Claude's answer to "Could this be a false positive?"](docs/screenshots/fix-and-ask.png)
 
-**Fix in batches, safely.** Pick how changes are applied, tell Claude how to fix them, and start on a new branch. Changes the checker isn't sure about wait for you in an approval wizard.
+**Fix in batches, safely.** Pick how changes are applied, tell the agent how to fix them, and start on a new branch. Changes the checker isn't sure about wait for you in an approval wizard.
 
 | Fix dialog | Approval wizard |
 |---|---|
@@ -69,9 +79,9 @@ Then choose a repository and either **Review changes** (uncommitted work, a bran
 | **Review changes** | Review uncommitted work, a branch vs. its base (like a PR), or a single commit. |
 | **Scan files** | Audit whole files: pick folders in a tree (or "changed in last 30 days"), choose a goal, and see files, lines and time before starting. |
 | **Projects** | One page per repo: guardrails (with templates and suggestions mined from the repo), learned "not a bug" dismissals, default model, history and a findings trend. |
-| **History** | Every review, filterable by project, type and text. |
+| **History** | Every review, filterable by project, type and text. A second tab lists the runs you started with the OCR CLI. |
 | **Review rules** | Which OCR checklist applies to any file path. |
-| **Settings** | Tool health, editor (VS Code, Cursor, Zed, Xcode, Android Studio, JetBrains, Sublime; "Automatic" picks by file type), theme, density, parallelism. |
+| **Settings** | Tool health, opencode model and variant, default agent, editor (VS Code, Cursor, Zed, Xcode, Android Studio, JetBrains, Sublime; "Automatic" picks by file type), theme, density, parallelism. |
 
 The sidebar's **project switcher** sets the project for every page.
 
@@ -106,11 +116,11 @@ The sidebar's **project switcher** sets the project for every page.
 Automatic fixes can be wrong in ways a code review won't catch, such as changing connection lifecycle or certificate handling. So every fix goes through these steps:
 
 1. **Guardrails**: per project, set from the 🛡️ Guardrails button.
-   - **Never edit**: path patterns Claude may not touch. Fixes there are *blocked*.
+   - **Never edit**: path patterns the agent may not touch. Fixes there are *blocked*.
    - **Notes**: facts like "the key in `client.ts` is a public client key". The reviewer won't flag them, and the fixer and checker treat them as rules.
    - **Check command**: your build or tests, run after each batch of fixes.
-2. **Careful fixer**: Claude reads comments and callers first, and refuses changes to lifecycle, threading, TLS, auth, keys, endpoints, config or public APIs that it can't fully verify.
-3. **Independent checker**: a second, read-only Claude run judges the actual patch as *safe*, *risky* or *wrong*.
+2. **Careful fixer**: the agent reads comments and callers first, and refuses changes to lifecycle, threading, TLS, auth, keys, endpoints, config or public APIs that it can't fully verify.
+3. **Independent checker**: a second, read-only run of the same agent judges the actual patch as *safe*, *risky* or *wrong*.
    - In **Auto-apply safe** mode, only *safe* patches stay applied.
    - *Risky* patches wait for your approval, and *wrong* ones are rejected. Neither touches your files unless you click Apply.
    - In **Ask me first** mode, every patch waits for approval.
@@ -121,7 +131,9 @@ Automatic fixes can be wrong in ways a code review won't catch, such as changing
 
 - **Claude Code** (default) — uses your existing Claude Code login. Choose Haiku / Sonnet / Opus and thinking effort. Reviews run with `Read`, `Grep`, `Glob` only. Your personal hooks, MCP servers and skills are not loaded, so runs are fast and can't stall.
 - **opencode** — uses any provider opencode is logged in to. Set the model (`provider/model`, see `opencode models`) and an optional variant in Settings. Each run gets its own opencode agent through `OPENCODE_CONFIG_CONTENT` that denies everything except `read`, `grep`, `glob` and `list` (plus `edit` of the one target file for fixes), so there is no shell, web or sub-agent access. opencode has no structured-output flag, so the answer is asked for as JSON in the prompt, parsed, and asked for once more if it doesn't parse.
-- **OCR built-in agent** — OCR's own agent with an API key. Optional; enable with `node_modules/.bin/ocr config provider`.
+- **OCR built-in agent** — OCR's own agent with an API key. Optional; enable with `node_modules/.bin/ocr config provider`. It runs OCR's own full review, so the *Look for* focus areas and the scan *Audit goal* don't apply to it (they're greyed out); the context you type is passed on as `--background`. Asking, fixing and checking findings still use Claude Code or opencode.
+
+The agent for asking, fixing and checking is set in Settings (**Default agent**) and can be switched per browser with the switch at the top of every review, independently of who did the reviewing.
 
 ## Privacy and data
 
@@ -135,7 +147,9 @@ Automatic fixes can be wrong in ways a code review won't catch, such as changing
 - The server listens on `127.0.0.1` only and rejects requests from other sites.
 - Per-repo rules: add `.opencodereview/rule.json` ([docs](https://open-codereview.ai/docs/review-rules)).
 - Env vars: `PORT` (default 4317), `NO_OPEN=1` to skip opening the browser, `OCR_STUDIO_HOME` to move the data folder.
-- Cost figures are the estimates Claude Code reports. On a Claude subscription, usage counts toward your plan's limits rather than producing a bill.
+- Cost figures are the estimates Claude Code or opencode report. On a Claude subscription, usage counts toward your plan's limits rather than producing a bill. opencode reports $0 for providers it has no prices for (for example coding-plan subscriptions), but token counts are still shown.
+- opencode keeps its own session history for OCR Studio's runs (titled "OCR Studio"); Claude Code runs are not persisted.
+- With opencode, the model has to follow the JSON answer format from the prompt. Small or weak models sometimes don't, which shows up as failed batches; pick a stronger model in Settings if that happens.
 
 ## Development
 
@@ -150,7 +164,7 @@ Issues and pull requests are welcome.
 
 ## License
 
-[MIT](LICENSE) © 2026 Hung Ngo
+[MIT](LICENSE) © 2026 Hung Ngo, the original author. The changes in this fork are released under the same license.
 
 Third-party components keep their own licenses:
 - Open Code Review ([Apache-2.0](https://github.com/alibaba/open-code-review/blob/main/LICENSE)), used as the `ocr` CLI dependency
