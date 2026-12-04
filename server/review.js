@@ -236,7 +236,7 @@ export async function startReview(opts) {
   if (!files.length) throw new Error('Nothing to review: no reviewable files were selected.');
 
   const target = { ...opts.target, mergeBase: preview.mergeBase || opts.target.mergeBase };
-  const engine = engineFor(opts.engine, settings);
+  const engine = engineFor(opts.engine, settings, tools);
   const job = {
     id: newId(),
     title: opts.label ? `${String(opts.label).slice(0, 40)} · ${describeTarget(target)}` : describeTarget(target),
@@ -288,8 +288,16 @@ export async function startReview(opts) {
 // opencode names models provider/model and has its own effort "variants", so
 // its model and effort come from the opencode settings unless the request
 // names an opencode model.
-function engineFor(engine, settings) {
+function engineFor(engine, settings, tools) {
   const concurrency = settings.concurrency;
+  if (engine.type === 'ocr') {
+    // A re-run keeps its provider and model while the OCR config still has
+    // them; otherwise the one picked in Settings (or OCR's default) is used.
+    const native = tools.ocrNative;
+    const same = native.choices.find((c) => c.provider === engine.provider && (c.model === engine.model || !c.model));
+    const use = same ? { provider: engine.provider, model: engine.model || '' } : { provider: native.provider, model: native.model };
+    return { type: 'ocr', ...use, effort: engine.effort || settings.effort, concurrency };
+  }
   if (engine.type === 'opencode') {
     const model = /^\w[\w.-]*\/\S+$/.test(engine.model || '') ? engine.model : settings.opencodeModel;
     return { type: 'opencode', model, effort: settings.opencodeVariant, concurrency };
@@ -587,6 +595,8 @@ async function runOcrNative(job) {
   const ex = [job.exclude, ...excluded].filter(Boolean).join(',');
   if (ex) args.push('--exclude', ex);
   if (job.background) args.push('--background', job.background);
+  if (job.engine.provider) args.push('--provider', job.engine.provider);
+  if (job.engine.model && job.engine.provider) args.push('--model', job.engine.model);
   if (job.engine.effort && t.kind !== 'scan' && ['low', 'medium', 'high'].includes(job.engine.effort)) args.push('--effort', job.engine.effort);
 
   job.batches = [{ id: 1, files: job.files.map((f) => f.path), pattern: 'OCR agent', state: 'running', activity: [], costUsd: 0, durationMs: 0, error: null, startedAt: Date.now() }];
@@ -596,7 +606,7 @@ async function runOcrNative(job) {
   }
   job.phase = 'Reviewing';
   const batch = job.batches[0];
-  activity(job, batch, 'step', `Running: ocr ${args.slice(0, 2).join(' ')} …`);
+  activity(job, batch, 'step', `Running: ocr ${args[0]}${job.engine.provider ? ` with ${job.engine.provider}${job.engine.model ? ` / ${job.engine.model}` : ''}` : ''} …`);
 
   const out = await new Promise((resolve) => {
     const child = spawn(tools.ocr.path, args, { cwd: job.repo, env: { ...process.env, NO_COLOR: '1' } });

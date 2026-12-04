@@ -9,6 +9,10 @@ const SETTINGS_FILE = path.join(DATA_DIR, 'settings.json');
 export const DEFAULT_SETTINGS = {
   claudePath: '',
   ocrPath: '',
+  // The provider and model the OCR built-in agent runs with, picked from the
+  // ones configured in ~/.opencodereview/config.json. Empty = OCR's default.
+  ocrProvider: '',
+  ocrModel: '',
   opencodePath: '',
   // provider/model as opencode names it, e.g. anthropic/claude-sonnet-4-5.
   // Empty uses opencode's own default model.
@@ -35,7 +39,10 @@ export function saveSettings(patch) {
   next.filesPerBatch = Math.min(12, Math.max(1, Number(next.filesPerBatch) || 4));
   if (typeof next.editor !== 'string' || next.editor.length > 40) next.editor = 'auto';
   if (!['claude', 'opencode'].includes(next.agent)) next.agent = 'claude';
-  for (const k of ['opencodePath', 'opencodeModel', 'opencodeVariant']) next[k] = String(next[k] || '').trim().slice(0, 300);
+  for (const k of ['claudePath', 'ocrPath', 'opencodePath', 'opencodeModel', 'opencodeVariant', 'ocrProvider', 'ocrModel']) next[k] = String(next[k] || '').trim().slice(0, 300);
+  if (next.ocrProvider && !OCR_PROVIDER_RE.test(next.ocrProvider)) throw Object.assign(new Error('Invalid OCR provider'), { status: 400 });
+  if (next.ocrModel && !OCR_MODEL_RE.test(next.ocrModel)) throw Object.assign(new Error('Invalid OCR model'), { status: 400 });
+  if (!next.ocrProvider) next.ocrModel = '';
   if (next.opencodeModel && !/^\w[\w.-]*\/\S+$/.test(next.opencodeModel)) throw Object.assign(new Error('opencode model must look like provider/model'), { status: 400 });
   if (next.opencodeVariant && !/^\w[\w-]{0,39}$/.test(next.opencodeVariant)) throw Object.assign(new Error('Invalid opencode variant'), { status: 400 });
   writeJSON(SETTINGS_FILE, next);
@@ -109,15 +116,57 @@ function opencodeCandidates() {
   });
 }
 
+export const OCR_PROVIDER_RE = /^[\w.@-]{1,80}$/;
+export const OCR_MODEL_RE = /^[\w.:@/+-]{1,200}$/;
+const BUNDLED_OCR = path.join(ROOT, 'node_modules/.bin/ocr');
+
+// Every ocr binary on this machine: the one installed with OCR Studio, and
+// host installs on PATH, in the usual bin folders and npm's global prefix.
+// Copies that resolve to the same file are listed once.
 function ocrCandidates() {
-  const s = loadSettings();
-  const list = [];
-  if (s.ocrPath) list.push(s.ocrPath);
-  list.push(path.join(ROOT, 'node_modules/.bin/ocr'));
-  for (const dir of (process.env.PATH || '').split(path.delimiter)) {
-    if (dir) list.push(path.join(dir, 'ocr'));
+  const list = [BUNDLED_OCR];
+  for (const dir of (process.env.PATH || '').split(path.delimiter)) if (dir) list.push(path.join(dir, 'ocr'));
+  list.push(path.join(HOME, '.local/bin/ocr'), path.join(HOME, '.npm-global/bin/ocr'), '/opt/homebrew/bin/ocr', '/usr/local/bin/ocr', '/usr/bin/ocr');
+  if (process.env.npm_config_prefix) list.push(path.join(process.env.npm_config_prefix, 'bin/ocr'));
+  const seen = new Set();
+  const out = [];
+  for (const p of list) {
+    let real;
+    try {
+      real = fs.realpathSync(p);
+      if (!fs.statSync(real).isFile()) continue;
+    } catch {
+      continue;
+    }
+    if (seen.has(real)) continue;
+    seen.add(real);
+    out.push(p);
   }
-  return [...new Set(list)].filter((p) => fs.existsSync(p));
+  return out;
+}
+
+function ocrVersionOf(text) {
+  return (String(text).match(/v?(\d+\.\d+\.\d+)/) || [])[1] || '';
+}
+
+// Provider/model pairs the OCR config already has credentials for: built-in
+// providers under "providers", gateways under "custom_providers".
+export function ocrModelChoices(cfg) {
+  const out = [];
+  const add = (provider, model, custom) => {
+    if (!OCR_PROVIDER_RE.test(provider) || (model && !OCR_MODEL_RE.test(model))) return;
+    if (!out.some((c) => c.provider === provider && c.model === model)) out.push({ provider, model, custom });
+  };
+  for (const [key, custom] of [['providers', false], ['custom_providers', true]]) {
+    for (const [name, p] of Object.entries(cfg?.[key] || {})) {
+      if (!p || typeof p !== 'object') continue;
+      const models = [p.model, ...(Array.isArray(p.models) ? p.models : [])].filter((m) => typeof m === 'string' && m);
+      if (!models.length) add(name, '', custom);
+      for (const m of models) add(name, m, custom);
+    }
+  }
+  if (cfg?.provider && !out.some((c) => c.provider === cfg.provider && (c.model === (cfg.model || '') || !cfg.model))) add(cfg.provider, cfg.model || '', !!cfg.custom_providers?.[cfg.provider]);
+  return out;
 }
 
 let cache = null;
@@ -140,13 +189,28 @@ export async function detectTools(force = false) {
       break;
     }
   }
+  // A path set in Settings wins. Otherwise the newest working copy is used,
+  // preferring a host install over the bundled one when versions are equal.
+  const settings = loadSettings();
+  const found = [];
   for (const p of ocrCandidates()) {
     const r = await run(p, ['--version'], { timeoutMs: 15_000 });
     if (r.code === 0) {
-      result.ocr = { path: p, version: r.stdout.trim().split('\n')[0] };
-      break;
+      const version = r.stdout.trim().split('\n')[0];
+      found.push({ path: p, version, semver: ocrVersionOf(version), bundled: p === BUNDLED_OCR });
     }
   }
+  let chosen = null;
+  if (settings.ocrPath) {
+    const r = await run(settings.ocrPath, ['--version'], { timeoutMs: 15_000 });
+    if (r.code === 0) chosen = { path: settings.ocrPath, version: r.stdout.trim().split('\n')[0] };
+  }
+  if (!chosen && found.length) {
+    const best = [...found].sort((a, b) => compareVersions(b.semver || '0', a.semver || '0') || a.bundled - b.bundled)[0];
+    chosen = { path: best.path, version: best.version };
+  }
+  result.ocr = chosen && { ...chosen, custom: !!settings.ocrPath && chosen.path === settings.ocrPath };
+  result.ocrFound = found.map(({ path: p, version, bundled }) => ({ path: p, version, bundled }));
   const g = await run('git', ['--version']);
   if (g.code === 0) {
     const version = g.stdout.trim().replace(/^git version /, '');
@@ -154,8 +218,12 @@ export async function detectTools(force = false) {
   }
 
   const cfg = readJSON(path.join(HOME, '.opencodereview/config.json'), null);
-  if (cfg && (cfg.provider || cfg.model)) {
-    result.ocrNative = { provider: cfg.provider || '', model: cfg.model || '' };
+  const choices = ocrModelChoices(cfg);
+  if (cfg && (cfg.provider || choices.length)) {
+    const def = { provider: cfg.provider || '', model: cfg.model || '' };
+    const picked = settings.ocrProvider && choices.find((c) => c.provider === settings.ocrProvider && (c.model === settings.ocrModel || !settings.ocrModel));
+    const use = picked ? { provider: picked.provider, model: settings.ocrModel || picked.model } : def;
+    result.ocrNative = { ...use, picked: !!picked, default: def, choices };
   }
   cache = result;
   return result;

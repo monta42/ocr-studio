@@ -192,7 +192,7 @@ function renderReviewerSection() {
       </button>
       <button class="choice ${e.type === 'ocr' ? 'selected' : ''} ${native ? '' : 'disabled'}" data-engine="ocr">
         <div class="ico">${I.cpu}</div><b>OCR built-in agent</b>
-        <span>${native ? `Runs OCR's own review agent with ${esc(native.provider)} / ${esc(native.model)}.` : 'Needs an API key set up with <code>ocr config provider</code>. See Setup.'}</span>
+        <span>${native ? `Runs OCR's own review agent with ${esc(native.provider)}${native.model ? ` / ${esc(native.model)}` : ''}.` : 'Needs an API key set up with <code>ocr config provider</code>. See Setup.'}</span>
         <span class="corner pill ${native ? 'ok' : ''}">${native ? 'ready' : 'not set up'}</span>
       </button>
     </div>
@@ -204,7 +204,9 @@ function renderReviewerSection() {
           </div>`
         : e.type === 'opencode'
           ? `<div class="muted" style="margin-top:12px">Model <b>${esc(S.health.settings.opencodeModel || 'opencode default')}</b>${S.health.settings.opencodeVariant ? ` · variant ${esc(S.health.settings.opencodeVariant)}` : ''} · <a href="#/settings">change in Setup</a></div>`
-          : ''
+          : native
+            ? `<div class="muted" style="margin-top:12px">Model <b>${esc(native.provider)}${native.model ? ` / ${esc(native.model)}` : ''}</b> · <a href="#/settings">change in Setup</a></div>`
+            : ''
     }
     <div class="field" style="margin-top:16px">
       <label>Look for</label>
