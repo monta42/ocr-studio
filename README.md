@@ -31,7 +31,7 @@ match review rules          per rule group, in parallel                "Fix with
 - Or, instead of or next to Claude Code, **[opencode](https://opencode.ai)** with at least one provider logged in (`opencode auth login`). It is found on your `PATH` or in `~/.opencode/bin`.
 - macOS or Linux. Windows should work for reviewing but hasn't been tested.
 
-The `ocr` CLI is installed automatically as an npm dependency; you don't need a global install.
+The `ocr` CLI is installed automatically as an npm dependency; you don't need a global install. If you already have `ocr` installed (for example with `npm install -g @alibaba-group/open-code-review`), OCR Studio finds it too and uses the newest copy. Settings lists every copy it found, and you can pick one or set a path.
 
 ## Install and start
 
@@ -81,7 +81,7 @@ Then choose a repository and either **Review changes** (uncommitted work, a bran
 | **Projects** | One page per repo: guardrails (with templates and suggestions mined from the repo), learned "not a bug" dismissals, default model, history and a findings trend. |
 | **History** | Every review, filterable by project, type and text. A second tab lists the runs you started with the OCR CLI. |
 | **Review rules** | Which OCR checklist applies to any file path. |
-| **Settings** | Tool health, opencode model and variant, default agent, editor (VS Code, Cursor, Zed, Xcode, Android Studio, JetBrains, Sublime; "Automatic" picks by file type), theme, density, parallelism. |
+| **Settings** | Tool health, which `ocr` binary to use, the OCR agent's model, opencode model and variant, default agent, editor (VS Code, Cursor, Zed, Xcode, Android Studio, JetBrains, Sublime; "Automatic" picks by file type), theme, density, parallelism. |
 
 The sidebar's **project switcher** sets the project for every page.
 
@@ -131,7 +131,7 @@ Automatic fixes can be wrong in ways a code review won't catch, such as changing
 
 - **Claude Code** (default) — uses your existing Claude Code login. Choose Haiku / Sonnet / Opus and thinking effort. Reviews run with `Read`, `Grep`, `Glob` only. Your personal hooks, MCP servers and skills are not loaded, so runs are fast and can't stall.
 - **opencode** — uses any provider opencode is logged in to. Set the model (`provider/model`, see `opencode models`) and an optional variant in Settings. Each run gets its own opencode agent through `OPENCODE_CONFIG_CONTENT` that denies everything except `read`, `grep`, `glob` and `list` (plus `edit` of the one target file for fixes), so there is no shell, web or sub-agent access. opencode has no structured-output flag, so the answer is asked for as JSON in the prompt, parsed, and asked for once more if it doesn't parse.
-- **OCR built-in agent** — OCR's own agent with an API key. Optional; enable with `node_modules/.bin/ocr config provider`. It runs OCR's own full review, so the *Look for* focus areas and the scan *Audit goal* don't apply to it (they're greyed out); the context you type is passed on as `--background`. Asking, fixing and checking findings still use Claude Code or opencode.
+- **OCR built-in agent** — OCR's own agent with an API key. Optional; enable with `ocr config provider`. In Settings you can pick any provider and model from your OCR config (`~/.opencodereview/config.json`, including custom providers). It's passed per run as `--provider` / `--model`, so you don't have to run `ocr config model` to switch, and your OCR config isn't changed. It runs OCR's own full review, so the *Look for* focus areas and the scan *Audit goal* don't apply to it (they're greyed out); the context you type is passed on as `--background`. Asking, fixing and checking findings still use Claude Code or opencode.
 
 The agent for asking, fixing and checking is set in Settings (**Default agent**) and can be switched per browser with the switch at the top of every review, independently of who did the reviewing.
 

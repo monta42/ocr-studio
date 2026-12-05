@@ -217,7 +217,9 @@ export function renderScan() {
                  <div class="field" style="margin-top:10px"><label>Thinking effort</label><div class="seg" id="effort">${EFFORTS.map((x) => `<button data-v="${x}" class="${S.engine.effort === x ? 'on' : ''}">${x[0].toUpperCase() + x.slice(1)}</button>`).join('')}</div></div>`
               : S.engine.type === 'opencode'
                 ? `<div class="muted" style="font-size:13px">Model <b>${esc(S.health.settings.opencodeModel || 'opencode default')}</b> · <a href="#/settings">change in Setup</a></div>`
-                : ''
+                : t.ocrNative
+                  ? `<div class="muted" style="font-size:13px">Model <b>${esc(t.ocrNative.provider)}${t.ocrNative.model ? ` / ${esc(t.ocrNative.model)}` : ''}</b> · <a href="#/settings">change in Setup</a></div>`
+                  : ''
           }
           <details style="margin-top:12px"><summary class="muted" style="cursor:pointer;font-size:13px">Advanced: exclude patterns</summary>
             <div class="row" style="margin-top:8px"><input id="exclude" class="grow mono" placeholder="**/*.test.ts, migrations/**" value="${esc(S.exclude)}" /><button class="btn small" id="apply-exclude">Apply</button></div>

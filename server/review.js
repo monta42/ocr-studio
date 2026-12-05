@@ -4,8 +4,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { annotateDiff, fileContent, fileDiff } from './git.js';
 import { addLearned, learnedBlock, loadGuard, protectedBy } from './guard.js';
-import { AGENT_TYPES, agentFor, agentLabel, requireAgent, runAgent, tryParse } from './agents.js';
-import { readOcrSession } from './ocrsessions.js';
+import { AGENT_TYPES, agentFor, agentLabel, opencodeDefaultModel, requireAgent, runAgent, tryParse } from './agents.js';
+import { findSessionForJob, providerOf, readOcrSession } from './ocrsessions.js';
 import { detectTools, loadSettings } from './tools.js';
 import { DATA_DIR, chunk, newId, readJSON, run, writeJSON } from './util.js';
 
@@ -40,10 +40,35 @@ function persist(job) {
   writeJSON(jobFile(job.id), publicJob(job));
 }
 
+// Before OCR Studio recorded the OCR agent's provider, OCR reviews stored
+// the Claude model from Settings ("sonnet"), which never ran. That is
+// cleared, and lookupOcrModel() finds the real one in the OCR session.
+function fixLegacyEngine(job) {
+  const e = job?.engine;
+  if (e?.type !== 'ocr' || e.provider || e.sessionId || e.lookup) return;
+  if (job.source?.type === 'ocr-session') {
+    e.provider = providerOf(job.source.llm);
+    e.sessionId = job.source.sessionId;
+  } else {
+    e.model = '';
+    e.lookup = true;
+  }
+}
+
+export async function lookupOcrModel(job) {
+  if (!job?.engine?.lookup || job.status === 'running') return;
+  const session = await findSessionForJob(job).catch(() => null);
+  delete job.engine.lookup;
+  if (session) Object.assign(job.engine, { provider: providerOf(session.llm), model: session.model || '', sessionId: session.sessionId });
+  else job.engine.unknown = true;
+  touch(job, { save: true });
+}
+
 export function getJob(id) {
   if (jobs.has(id)) return jobs.get(id);
   try {
     const job = readJSON(jobFile(id), null);
+    fixLegacyEngine(job);
     if (job && job.status === 'running') job.status = 'interrupted';
     for (const f of job?.findings || []) {
       if (f.fix?.status === 'queued') f.fix = null;
@@ -71,6 +96,7 @@ export function listJobs() {
     let job = jobs.get(id);
     if (!job) {
       job = readJSON(path.join(REVIEWS_DIR, f), null);
+      fixLegacyEngine(job);
       if (job?.status === 'running') job.status = 'interrupted';
     }
     if (!job) continue;
@@ -141,7 +167,8 @@ export function publicJob(job) {
 }
 
 function activity(job, batch, kind, text) {
-  const entry = { at: Date.now(), kind, text: String(text).slice(0, 400) };
+  // A command line is kept in full (up to a sane cap) so it can be copied.
+  const entry = { at: Date.now(), kind, text: String(text).slice(0, kind === 'cmd' ? 20_000 : 400) };
   if (batch) {
     batch.activity.push(entry);
     if (batch.activity.length > 300) batch.activity.splice(0, batch.activity.length - 300);
@@ -152,6 +179,12 @@ function activity(job, batch, kind, text) {
 }
 
 // ---------------------------------------------------------------- ocr helpers
+
+// POSIX shell quoting, so a logged command can be pasted into a terminal.
+function shellQuote(arg) {
+  const s = String(arg);
+  return /^[\w@%+=:,./-]+$/.test(s) ? s : `'${s.replace(/'/g, `'\\''`)}'`;
+}
 
 function targetArgs(target) {
   if (target.kind === 'range') return ['--from', target.from, '--to', target.to];
@@ -236,7 +269,12 @@ export async function startReview(opts) {
   if (!files.length) throw new Error('Nothing to review: no reviewable files were selected.');
 
   const target = { ...opts.target, mergeBase: preview.mergeBase || opts.target.mergeBase };
-  const engine = engineFor(opts.engine, settings);
+  const engine = engineFor(opts.engine, settings, tools);
+  // Record the model opencode will really use when none was set.
+  if (engine.type === 'opencode' && !engine.model) {
+    engine.model = await opencodeDefaultModel(tools, opts.repo);
+    if (engine.model) engine.modelFrom = 'opencode default';
+  }
   const job = {
     id: newId(),
     title: opts.label ? `${String(opts.label).slice(0, 40)} · ${describeTarget(target)}` : describeTarget(target),
@@ -288,8 +326,16 @@ export async function startReview(opts) {
 // opencode names models provider/model and has its own effort "variants", so
 // its model and effort come from the opencode settings unless the request
 // names an opencode model.
-function engineFor(engine, settings) {
+function engineFor(engine, settings, tools) {
   const concurrency = settings.concurrency;
+  if (engine.type === 'ocr') {
+    // A re-run keeps its provider and model while the OCR config still has
+    // them; otherwise the one picked in Settings (or OCR's default) is used.
+    const native = tools.ocrNative;
+    const same = native.choices.find((c) => c.provider === engine.provider && (c.model === engine.model || !c.model));
+    const use = same ? { provider: engine.provider, model: engine.model || '' } : { provider: native.provider, model: native.model };
+    return { type: 'ocr', ...use, effort: engine.effort || settings.effort, concurrency };
+  }
   if (engine.type === 'opencode') {
     const model = /^\w[\w.-]*\/\S+$/.test(engine.model || '') ? engine.model : settings.opencodeModel;
     return { type: 'opencode', model, effort: settings.opencodeVariant, concurrency };
@@ -437,6 +483,11 @@ function batchCallbacks(job, batch) {
 }
 
 function trackUsage(job, batch, r) {
+  // The models that really answered, e.g. the full id behind "sonnet".
+  if (r.model) {
+    job.engine.used = [...new Set([...(job.engine.used || []), r.model])];
+    if (batch) batch.model = r.model;
+  }
   job.stats.costUsd += r.costUsd || 0;
   job.stats.inputTokens += r.inputTokens || 0;
   job.stats.outputTokens += r.outputTokens || 0;
@@ -587,7 +638,11 @@ async function runOcrNative(job) {
   const ex = [job.exclude, ...excluded].filter(Boolean).join(',');
   if (ex) args.push('--exclude', ex);
   if (job.background) args.push('--background', job.background);
+  if (job.engine.provider) args.push('--provider', job.engine.provider);
+  if (job.engine.model && job.engine.provider) args.push('--model', job.engine.model);
   if (job.engine.effort && t.kind !== 'scan' && ['low', 'medium', 'high'].includes(job.engine.effort)) args.push('--effort', job.engine.effort);
+  // "Parallel agent runs" from Settings; OCR would otherwise run 8 at once.
+  if (job.engine.concurrency) args.push('--concurrency', String(job.engine.concurrency));
 
   job.batches = [{ id: 1, files: job.files.map((f) => f.path), pattern: 'OCR agent', state: 'running', activity: [], costUsd: 0, durationMs: 0, error: null, startedAt: Date.now() }];
   for (const f of job.files) {
@@ -596,7 +651,8 @@ async function runOcrNative(job) {
   }
   job.phase = 'Reviewing';
   const batch = job.batches[0];
-  activity(job, batch, 'step', `Running: ocr ${args.slice(0, 2).join(' ')} …`);
+  activity(job, batch, 'step', `Running: ocr ${args[0]}${job.engine.provider ? ` with ${job.engine.provider}${job.engine.model ? ` / ${job.engine.model}` : ''}` : ''} …`);
+  activity(job, batch, 'cmd', `$ ${[tools.ocr.path, ...args].map(shellQuote).join(' ')}`);
 
   const out = await new Promise((resolve) => {
     const child = spawn(tools.ocr.path, args, { cwd: job.repo, env: { ...process.env, NO_COLOR: '1' } });
@@ -635,6 +691,12 @@ async function runOcrNative(job) {
     findings: (data.comments || []).map((c) => ({ ...c, title: '' })),
     files: [],
   });
+  // OCR's session records the provider and model it really used.
+  const session = await findSessionForJob(job, data.session_id || data.summary?.session_id).catch(() => null);
+  if (session) {
+    Object.assign(job.engine, { provider: providerOf(session.llm) || job.engine.provider, model: session.model || job.engine.model, sessionId: session.sessionId });
+    activity(job, batch, 'step', `OCR session ${session.sessionId.slice(0, 8)} used ${job.engine.provider || '?'} / ${job.engine.model || '?'}`);
+  }
   batch.state = data.status === 'failed' ? 'failed' : 'done';
   if (data.status === 'failed') throw new Error(data.message || 'ocr review failed');
 }
@@ -1556,7 +1618,7 @@ export async function importOcrSession(repo, sessionId) {
     verifies: null,
     source: { type: 'ocr-session', sessionId, model: session.model, llm: session.llm, comments: session.comments, finished: session.finished, importedAt: new Date().toISOString() },
     target,
-    engine: { type: 'ocr', model: session.model, effort: '', concurrency: settings.concurrency },
+    engine: { type: 'ocr', provider: providerOf(session.llm), model: session.model, sessionId: session.sessionId, effort: '', concurrency: settings.concurrency },
     focus: [],
     background: '',
     exclude: '',

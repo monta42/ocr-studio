@@ -153,6 +153,37 @@ export async function listOcrSessions(repo = null) {
   return lists.flat().sort((a, b) => String(b.startedAt).localeCompare(String(a.startedAt)));
 }
 
+// OCR records where a run's LLM came from as "provider:<name>"; this returns <name>.
+export function providerOf(llm) {
+  const m = String(llm || '').match(/^provider:(.+)$/);
+  return m ? m[1] : '';
+}
+
+function sameTarget(a, b) {
+  if (!a || !b || a.kind !== b.kind) return false;
+  if (a.kind === 'commit') return !!a.commit && !!b.commit && (a.commit.startsWith(b.commit) || b.commit.startsWith(a.commit));
+  if (a.kind === 'range') return !!a.from && !!b.from && (a.from.startsWith(b.from) || b.from.startsWith(a.from));
+  return true;
+}
+
+// The OCR session a review run by OCR's built-in agent produced: by id when
+// OCR reported one, otherwise the session for the same target that started
+// closest to the review, while it was running.
+export async function findSessionForJob(job, sessionId = null) {
+  const list = await listOcrSessions(job.repo);
+  if (sessionId) {
+    const hit = list.find((s) => s.sessionId === sessionId);
+    if (hit) return hit;
+  }
+  const created = Date.parse(job.createdAt);
+  const until = Date.parse(job.finishedAt || '') || created + 6 * 3600_000;
+  const near = list
+    .map((s) => ({ s, t: Date.parse(s.startedAt) }))
+    .filter(({ s, t }) => t >= created - 10_000 && t <= until + 60_000 && sameTarget(s.target, job.target))
+    .sort((a, b) => Math.abs(a.t - created) - Math.abs(b.t - created));
+  return near[0]?.s || null;
+}
+
 // Everything needed to turn one session into a review: its summary, per-file
 // results and comments. The session must be one `ocr session list` reports
 // for that repo, so ids and paths never come straight from the request.

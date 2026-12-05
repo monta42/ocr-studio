@@ -6,6 +6,7 @@
 import { spawn } from 'node:child_process';
 import path from 'node:path';
 import { loadSettings } from './tools.js';
+import { run } from './util.js';
 
 export const AGENT_TYPES = ['claude', 'opencode'];
 export const agentLabel = (type) => (type === 'opencode' ? 'opencode' : 'Claude');
@@ -197,8 +198,11 @@ async function runClaude(job, tools, agent, { prompt, mode = 'read', editPath, s
   if (literal) argv.push('--allowedTools', 'Read', 'Grep', 'Glob', `Edit(./${editPath})`);
 
   let result = null;
+  let model = '';
   const attempted = new Set();
   const { code, stderr } = await spawnLines(job, tools.claude.path, argv, { env: { CLAUDE_CODE_ENTRYPOINT: 'ocr-studio' }, input: prompt }, (ev) => {
+    // The init event names the full model id the alias resolved to.
+    if (ev.type === 'system' && ev.subtype === 'init' && ev.model) model = ev.model;
     if (ev.type === 'assistant') {
       for (const block of ev.message?.content || []) {
         if (block.type === 'tool_use') {
@@ -224,6 +228,7 @@ async function runClaude(job, tools, agent, { prompt, mode = 'read', editPath, s
     outputTokens: u.output_tokens || 0,
     durationMs: result?.duration_ms || 0,
     turns: result?.num_turns || 0,
+    model: model || Object.keys(result?.modelUsage || {})[0] || agent.model || '',
     edited: new Set([...attempted].filter((p) => !denied.has(p))),
   };
 }
@@ -325,6 +330,15 @@ async function runOpencode(job, tools, agent, { prompt, mode = 'read', editPath,
     outputTokens: sum('outputTokens'),
     durationMs: sum('durationMs'),
     turns: sum('turns'),
+    model: agent.model || '',
     edited: new Set(runs.flatMap((r) => [...r.attempted])),
   };
+}
+
+// The model opencode uses when none is given: its resolved config for the
+// repo (global and project opencode.json), or '' if it has no default set.
+export async function opencodeDefaultModel(tools, repo) {
+  if (!tools.opencode) return '';
+  const r = await run(tools.opencode.path, ['debug', 'config'], { cwd: repo, env: { PWD: repo }, timeoutMs: 30_000 });
+  return (r.code === 0 && tryParse(r.stdout)?.model) || '';
 }

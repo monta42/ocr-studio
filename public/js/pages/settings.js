@@ -40,10 +40,36 @@ export async function pageSettings() {
 
     <div class="card section">
       <h2 class="section-title">${icon('rules', 18)} Open Code Review CLI ${status(!!t.ocr, t.ocr ? t.ocr.version.split(' ')[1] : 'not installed')}</h2>
-      <p class="section-sub">Picks which files to review and which rules apply. Installed locally inside OCR Studio — no global install needed.</p>
-      <dl class="kv"><dt>Binary</dt><dd class="mono">${esc(t.ocr?.path || '—')}</dd><dt>Built-in agent</dt><dd>${t.ocrNative ? `${esc(t.ocrNative.provider)} / ${esc(t.ocrNative.model)}` : 'not configured (optional — only needed for the “OCR built-in agent” reviewer)'}</dd></dl>
-      <div class="row" style="margin-top:12px"><button class="btn ${t.ocr ? '' : 'primary'}" id="install-ocr">${t.ocr ? 'Update OCR CLI' : 'Install OCR CLI'}</button><span id="install-out" class="muted"></span></div>
-      ${t.ocrNative ? '' : `<details style="margin-top:12px"><summary class="muted" style="cursor:pointer">How to set up the OCR built-in agent (optional)</summary><p class="muted">Run this in a terminal and follow the prompts to pick a provider and paste an API key:</p><pre class="code">${esc(t.ocr?.path || 'ocr')} config provider</pre></details>`}
+      <p class="section-sub">Picks which files to review and which rules apply. A copy is installed inside OCR Studio; an <code>ocr</code> you installed yourself is found too, and the newest one is used unless you set a path.</p>
+      <dl class="kv"><dt>Binary</dt><dd class="mono">${esc(t.ocr?.path || '—')}${t.ocr?.custom ? ' <span class="faint">(custom path)</span>' : ''}</dd></dl>
+      ${
+        (t.ocrFound || []).length
+          ? `<div class="files" style="margin-top:10px">${t.ocrFound
+              .map(
+                (c) => `<div class="file-row"><span class="p grow ellipsis mono">${esc(c.path)}</span><span class="tag">${esc(c.version.split(' ')[1] || c.version)}</span><span class="faint">${c.bundled ? 'bundled' : 'host install'}</span>${
+                  c.path === t.ocr?.path ? '<span class="pill ok">in use</span>' : `<button class="btn small" data-ocr-path="${esc(c.path)}">Use</button>`
+                }</div>`
+              )
+              .join('')}</div>`
+          : ''
+      }
+      <div class="field" style="margin-top:12px"><label>Custom path (optional)</label>
+        <div class="row"><input id="ocrPath" class="grow mono" placeholder="Auto-detect (newest found)" value="${esc(s.ocrPath || '')}" /><button class="btn" id="save-ocr">Save</button>${s.ocrPath ? '<button class="btn" id="auto-ocr">Auto-detect</button>' : ''}</div>
+        ${s.ocrPath && !t.ocr?.custom ? `<div class="banner warn" style="margin-top:8px">${esc(s.ocrPath)} does not run, so an auto-detected copy is used.</div>` : ''}
+        <div class="help">Auto-detect checks OCR Studio's own copy, your PATH, ~/.local/bin, ~/.npm-global/bin, /opt/homebrew/bin and /usr/local/bin.</div></div>
+      <div class="row" style="margin-top:12px"><button class="btn ${t.ocr ? '' : 'primary'}" id="install-ocr">${(t.ocrFound || []).some((c) => c.bundled) ? 'Update bundled OCR CLI' : 'Install OCR CLI'}</button><span id="install-out" class="muted"></span></div>
+
+      <h3 style="margin:18px 0 6px;font-size:14px">Built-in agent model</h3>
+      ${
+        t.ocrNative
+          ? `<div class="row wrap"><select id="ocrModel" class="grow"><option value="">OCR default (${esc(t.ocrNative.default.provider || '—')}${t.ocrNative.default.model ? ` / ${esc(t.ocrNative.default.model)}` : ''})</option>${t.ocrNative.choices
+              .map((c, i) => `<option value="${i}" ${t.ocrNative.picked && c.provider === s.ocrProvider && (c.model || '') === (s.ocrModel || '') ? 'selected' : ''}>${esc(c.provider)}${c.model ? ` / ${esc(c.model)}` : ' (provider default model)'}${c.custom ? ' · custom' : ''}</option>`)
+              .join('')}</select><button class="btn" id="save-ocr-model">Save</button></div>
+             <div class="help">Used for the “OCR built-in agent” reviewer, passed as <code>--provider</code> / <code>--model</code>, so your OCR config stays unchanged. The list shows the providers and models in <code>~/.opencodereview/config.json</code>; add more with <code>${esc(t.ocr?.path || 'ocr')} config provider</code> and click Re-check tools.</div>
+             ${s.ocrProvider && !t.ocrNative.picked ? `<div class="banner warn" style="margin-top:8px">${esc(s.ocrProvider)}${s.ocrModel ? ` / ${esc(s.ocrModel)}` : ''} is no longer in the OCR config, so OCR's default is used.</div>` : ''}`
+          : `<p class="muted">Not configured (optional — only needed for the “OCR built-in agent” reviewer).</p>
+             <details><summary class="muted" style="cursor:pointer">How to set up the OCR built-in agent</summary><p class="muted">Run this in a terminal and follow the prompts to pick a provider and paste an API key:</p><pre class="code">${esc(t.ocr?.path || 'ocr')} config provider</pre></details>`
+      }
     </div>
 
     <div class="card section">
@@ -102,6 +128,13 @@ export async function pageSettings() {
     await loadHealth(true);
     pageSettings();
     toast('Tools re-checked');
+  });
+  $('#save-ocr').addEventListener('click', () => save({ ocrPath: $('#ocrPath').value.trim() }));
+  $('#auto-ocr')?.addEventListener('click', () => save({ ocrPath: '' }));
+  view.querySelectorAll('[data-ocr-path]').forEach((b) => b.addEventListener('click', () => save({ ocrPath: b.dataset.ocrPath })));
+  $('#save-ocr-model')?.addEventListener('click', () => {
+    const c = t.ocrNative.choices[$('#ocrModel').value];
+    save(c ? { ocrProvider: c.provider, ocrModel: c.model } : { ocrProvider: '', ocrModel: '' });
   });
   $('#save-claude').addEventListener('click', () => save({ claudePath: $('#claudePath').value.trim() }));
   $('#save-opencode').addEventListener('click', () =>

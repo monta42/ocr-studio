@@ -149,7 +149,10 @@ function renderReview() {
     cancelled: '<span class="pill warn">Cancelled</span>',
     interrupted: '<span class="pill warn">Interrupted</span>',
   }[j.status];
-  const engine = j.source?.type === 'ocr-session' ? `Imported from an OCR CLI session · ${j.engine.model || 'unknown model'}` : j.engine.type === 'ocr' ? `OCR built-in agent${j.engine.model ? ` · ${j.engine.model}` : ''}` : `${engineLabel(j.engine)}${j.engine.effort ? ` · ${j.engine.effort} effort` : ''}`;
+  const engine =
+    j.source?.type === 'ocr-session'
+      ? `Imported from an OCR CLI session · ${[j.engine.provider, j.engine.model].filter(Boolean).join(' / ') || 'unknown model'}`
+      : `${engineLabel(j.engine, true)}${j.engine.effort && j.engine.type !== 'ocr' ? ` · ${j.engine.effort} effort` : ''}`;
   const fixedCount = j.findings.filter(isFixed).length;
   const needs = j.findings.filter((f) => needsYou(f) || flagged(f)).length;
   const tab = (id, label, extra = '') => `<button data-tab="${id}" class="${RV.tab === id ? 'on' : ''}">${label}${extra}</button>`;

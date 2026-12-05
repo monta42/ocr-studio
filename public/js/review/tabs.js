@@ -163,7 +163,7 @@ export function renderActivityTab() {
           const st = { queued: '<span class="pill">waiting</span>', running: '<span class="pill run"><i class="dot run"></i> reviewing</span>', done: `<span class="pill ok">✓ ${plural(n, 'finding')}</span>`, failed: '<span class="pill bad">failed</span>', cancelled: '<span class="pill warn">stopped</span>' }[b.state] || '';
           return `<div class="batch"><div class="row"><b>Batch ${b.id}</b><span class="grow"></span>${st}</div>
             <div class="files-mini ellipsis" title="${esc(b.files.join(', '))}">${esc(b.files.map((p) => p.split('/').pop()).join(', '))}</div>
-            <div class="faint mono ellipsis" style="font-size:11px">rule: ${esc(b.pattern)}</div>
+            <div class="faint mono ellipsis" style="font-size:11px">rule: ${esc(b.pattern)}${b.model ? ` · model: ${esc(b.model)}` : ''}</div>
             ${summary ? `<div class="faint" style="margin-top:4px">${summary}</div>` : ''}
             ${b.state === 'running' && last ? `<div class="now"><span class="spinner"></span><span class="ellipsis">${esc(last.text)}</span></div>` : ''}
             ${b.state === 'done' && b.durationMs ? `<div class="faint" style="margin-top:4px">${dur(b.durationMs)} · ${b.turns || 0} turns · ${money(b.costUsd)}</div>` : ''}

@@ -30,6 +30,7 @@ import {
   askFinding,
   checkResolved,
   importOcrSession,
+  lookupOcrModel,
   clearResolution,
   commitReviewChanges,
   compareReviews,
@@ -152,8 +153,15 @@ function discoverRepos() {
   return found;
 }
 
+// The reviewer and the model that really ran, for exports.
+function reviewerLine(e) {
+  if (e.type === 'claude') return `Claude Code (${[e.model, ...(e.used || []).filter((m) => m !== e.model)].join(', ')})`;
+  if (e.type === 'opencode') return `opencode (${e.model || 'default model'})`;
+  return `OCR built-in agent (${[e.provider, e.model].filter(Boolean).join(' / ') || 'model unknown'})`;
+}
+
 function toMarkdown(job) {
-  const lines = [`# Code review: ${job.repoName} — ${job.title}`, '', `Reviewer: ${job.engine.type === 'claude' ? `Claude Code (${job.engine.model})` : job.engine.type === 'opencode' ? `opencode (${job.engine.model || 'default model'})` : 'OCR built-in agent'} · ${job.createdAt}`, ''];
+  const lines = [`# Code review: ${job.repoName} — ${job.title}`, '', `Reviewer: ${reviewerLine(job.engine)} · ${job.createdAt}`, ''];
   const order = ['critical', 'high', 'medium', 'low'];
   const open = job.findings.filter((f) => f.mark !== 'ignored').sort((a, b) => order.indexOf(a.severity) - order.indexOf(b.severity));
   lines.push(`**${open.length} finding(s)** across ${job.files.length} file(s).`, '');
@@ -180,7 +188,7 @@ const routes = [
     /^\/api\/settings$/,
     async (req) => {
       const body = await readBody(req);
-      const allowed = ['claudePath', 'ocrPath', 'opencodePath', 'opencodeModel', 'opencodeVariant', 'agent', 'model', 'effort', 'concurrency', 'filesPerBatch', 'editor'];
+      const allowed = ['claudePath', 'ocrPath', 'opencodePath', 'opencodeModel', 'opencodeVariant', 'ocrProvider', 'ocrModel', 'agent', 'model', 'effort', 'concurrency', 'filesPerBatch', 'editor'];
       const patch = Object.fromEntries(Object.entries(body).filter(([k]) => allowed.includes(k)));
       const settings = saveSettings(patch);
       return { settings, tools: await detectTools(true) };
@@ -273,6 +281,7 @@ const routes = [
     async (req, m) => {
       const job = getJob(m[1]);
       if (!job) throw Object.assign(new Error('Review not found'), { status: 404 });
+      await lookupOcrModel(job);
       return { ...publicJob(job), fixesApplyToReviewed: await workingTreeMatches(job.repo, job.target) };
     },
   ],
@@ -604,7 +613,7 @@ server.listen(PORT, HOST, () => {
   }
   detectTools().then((t) => {
     console.log(`  git     ${t.git ? t.git.version : 'NOT FOUND'}`);
-    console.log(`  ocr     ${t.ocr ? t.ocr.version.split(' ')[1] : 'NOT FOUND (install from Settings)'}`);
+    console.log(`  ocr     ${t.ocr ? `${t.ocr.version.split(' ')[1]}  (${t.ocr.path})` : 'NOT FOUND (install from Settings)'}`);
     console.log(`  claude  ${t.claude ? `${t.claude.version}  (${t.claude.path})` : 'NOT FOUND'}`);
     console.log(`  opencode ${t.opencode ? `${t.opencode.version}  (${t.opencode.path})` : 'not found (optional)'}\n`);
   });
