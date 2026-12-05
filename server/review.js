@@ -167,7 +167,8 @@ export function publicJob(job) {
 }
 
 function activity(job, batch, kind, text) {
-  const entry = { at: Date.now(), kind, text: String(text).slice(0, 400) };
+  // A command line is kept in full (up to a sane cap) so it can be copied.
+  const entry = { at: Date.now(), kind, text: String(text).slice(0, kind === 'cmd' ? 20_000 : 400) };
   if (batch) {
     batch.activity.push(entry);
     if (batch.activity.length > 300) batch.activity.splice(0, batch.activity.length - 300);
@@ -178,6 +179,12 @@ function activity(job, batch, kind, text) {
 }
 
 // ---------------------------------------------------------------- ocr helpers
+
+// POSIX shell quoting, so a logged command can be pasted into a terminal.
+function shellQuote(arg) {
+  const s = String(arg);
+  return /^[\w@%+=:,./-]+$/.test(s) ? s : `'${s.replace(/'/g, `'\\''`)}'`;
+}
 
 function targetArgs(target) {
   if (target.kind === 'range') return ['--from', target.from, '--to', target.to];
@@ -634,6 +641,8 @@ async function runOcrNative(job) {
   if (job.engine.provider) args.push('--provider', job.engine.provider);
   if (job.engine.model && job.engine.provider) args.push('--model', job.engine.model);
   if (job.engine.effort && t.kind !== 'scan' && ['low', 'medium', 'high'].includes(job.engine.effort)) args.push('--effort', job.engine.effort);
+  // "Parallel agent runs" from Settings; OCR would otherwise run 8 at once.
+  if (job.engine.concurrency) args.push('--concurrency', String(job.engine.concurrency));
 
   job.batches = [{ id: 1, files: job.files.map((f) => f.path), pattern: 'OCR agent', state: 'running', activity: [], costUsd: 0, durationMs: 0, error: null, startedAt: Date.now() }];
   for (const f of job.files) {
@@ -643,6 +652,7 @@ async function runOcrNative(job) {
   job.phase = 'Reviewing';
   const batch = job.batches[0];
   activity(job, batch, 'step', `Running: ocr ${args[0]}${job.engine.provider ? ` with ${job.engine.provider}${job.engine.model ? ` / ${job.engine.model}` : ''}` : ''} …`);
+  activity(job, batch, 'cmd', `$ ${[tools.ocr.path, ...args].map(shellQuote).join(' ')}`);
 
   const out = await new Promise((resolve) => {
     const child = spawn(tools.ocr.path, args, { cwd: job.repo, env: { ...process.env, NO_COLOR: '1' } });
