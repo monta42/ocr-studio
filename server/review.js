@@ -4,8 +4,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { annotateDiff, fileContent, fileDiff } from './git.js';
 import { addLearned, learnedBlock, loadGuard, protectedBy } from './guard.js';
-import { AGENT_TYPES, agentFor, agentLabel, requireAgent, runAgent, tryParse } from './agents.js';
-import { readOcrSession } from './ocrsessions.js';
+import { AGENT_TYPES, agentFor, agentLabel, opencodeDefaultModel, requireAgent, runAgent, tryParse } from './agents.js';
+import { findSessionForJob, providerOf, readOcrSession } from './ocrsessions.js';
 import { detectTools, loadSettings } from './tools.js';
 import { DATA_DIR, chunk, newId, readJSON, run, writeJSON } from './util.js';
 
@@ -40,10 +40,35 @@ function persist(job) {
   writeJSON(jobFile(job.id), publicJob(job));
 }
 
+// Before OCR Studio recorded the OCR agent's provider, OCR reviews stored
+// the Claude model from Settings ("sonnet"), which never ran. That is
+// cleared, and lookupOcrModel() finds the real one in the OCR session.
+function fixLegacyEngine(job) {
+  const e = job?.engine;
+  if (e?.type !== 'ocr' || e.provider || e.sessionId || e.lookup) return;
+  if (job.source?.type === 'ocr-session') {
+    e.provider = providerOf(job.source.llm);
+    e.sessionId = job.source.sessionId;
+  } else {
+    e.model = '';
+    e.lookup = true;
+  }
+}
+
+export async function lookupOcrModel(job) {
+  if (!job?.engine?.lookup || job.status === 'running') return;
+  const session = await findSessionForJob(job).catch(() => null);
+  delete job.engine.lookup;
+  if (session) Object.assign(job.engine, { provider: providerOf(session.llm), model: session.model || '', sessionId: session.sessionId });
+  else job.engine.unknown = true;
+  touch(job, { save: true });
+}
+
 export function getJob(id) {
   if (jobs.has(id)) return jobs.get(id);
   try {
     const job = readJSON(jobFile(id), null);
+    fixLegacyEngine(job);
     if (job && job.status === 'running') job.status = 'interrupted';
     for (const f of job?.findings || []) {
       if (f.fix?.status === 'queued') f.fix = null;
@@ -71,6 +96,7 @@ export function listJobs() {
     let job = jobs.get(id);
     if (!job) {
       job = readJSON(path.join(REVIEWS_DIR, f), null);
+      fixLegacyEngine(job);
       if (job?.status === 'running') job.status = 'interrupted';
     }
     if (!job) continue;
@@ -237,6 +263,11 @@ export async function startReview(opts) {
 
   const target = { ...opts.target, mergeBase: preview.mergeBase || opts.target.mergeBase };
   const engine = engineFor(opts.engine, settings, tools);
+  // Record the model opencode will really use when none was set.
+  if (engine.type === 'opencode' && !engine.model) {
+    engine.model = await opencodeDefaultModel(tools, opts.repo);
+    if (engine.model) engine.modelFrom = 'opencode default';
+  }
   const job = {
     id: newId(),
     title: opts.label ? `${String(opts.label).slice(0, 40)} · ${describeTarget(target)}` : describeTarget(target),
@@ -445,6 +476,11 @@ function batchCallbacks(job, batch) {
 }
 
 function trackUsage(job, batch, r) {
+  // The models that really answered, e.g. the full id behind "sonnet".
+  if (r.model) {
+    job.engine.used = [...new Set([...(job.engine.used || []), r.model])];
+    if (batch) batch.model = r.model;
+  }
   job.stats.costUsd += r.costUsd || 0;
   job.stats.inputTokens += r.inputTokens || 0;
   job.stats.outputTokens += r.outputTokens || 0;
@@ -645,6 +681,12 @@ async function runOcrNative(job) {
     findings: (data.comments || []).map((c) => ({ ...c, title: '' })),
     files: [],
   });
+  // OCR's session records the provider and model it really used.
+  const session = await findSessionForJob(job, data.session_id || data.summary?.session_id).catch(() => null);
+  if (session) {
+    Object.assign(job.engine, { provider: providerOf(session.llm) || job.engine.provider, model: session.model || job.engine.model, sessionId: session.sessionId });
+    activity(job, batch, 'step', `OCR session ${session.sessionId.slice(0, 8)} used ${job.engine.provider || '?'} / ${job.engine.model || '?'}`);
+  }
   batch.state = data.status === 'failed' ? 'failed' : 'done';
   if (data.status === 'failed') throw new Error(data.message || 'ocr review failed');
 }
@@ -1566,7 +1608,7 @@ export async function importOcrSession(repo, sessionId) {
     verifies: null,
     source: { type: 'ocr-session', sessionId, model: session.model, llm: session.llm, comments: session.comments, finished: session.finished, importedAt: new Date().toISOString() },
     target,
-    engine: { type: 'ocr', model: session.model, effort: '', concurrency: settings.concurrency },
+    engine: { type: 'ocr', provider: providerOf(session.llm), model: session.model, sessionId: session.sessionId, effort: '', concurrency: settings.concurrency },
     focus: [],
     background: '',
     exclude: '',

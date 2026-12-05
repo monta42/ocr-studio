@@ -196,11 +196,19 @@ export function agentSwitch() {
     (a) => `<button data-agent-pick="${a.id}" class="${cur === a.id ? 'on' : ''}" ${agentReady(a.id) ? '' : 'disabled title="not installed (see Setup)"'}>${a.label}</button>`
   ).join('')}</div>`;
 }
-export function engineLabel(e) {
+// Who reviewed, with the model that really ran: the full Claude model id
+// behind an alias, opencode's resolved default, OCR's provider / model.
+export function engineLabel(e, long = false) {
   if (!e) return '';
-  if (e.type === 'claude') return `Claude ${e.model || ''}`.trim();
-  if (e.type === 'opencode') return `opencode${e.model ? ` ${e.model}` : ''}`;
-  return e.model ? `OCR agent · ${e.model}` : 'OCR agent';
+  if (e.type === 'claude') {
+    const used = (e.used || []).filter((m) => m !== e.model);
+    return `Claude ${e.model || ''}${used.length ? ` (${used.join(', ')})` : ''}`.trim();
+  }
+  if (e.type === 'opencode') return `opencode · ${e.model || 'default model'}${e.modelFrom ? ` (${e.modelFrom})` : ''}`;
+  const name = long ? 'OCR built-in agent' : 'OCR agent';
+  if (e.lookup) return `${name} · model not checked yet`;
+  if (!e.model && !e.provider) return `${name} · model unknown`;
+  return `${name} · ${[e.provider, e.model].filter(Boolean).join(' / ')}`;
 }
 export const FOCUS_LABELS = {
   bugs: 'Bugs',
